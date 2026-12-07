@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Medivh population</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #f5f7fa; --card: #ffffff; --text: #1f2d3d; --muted: #6b7785; --line: #e3e8ef;
+    --accent: #2b5b99; --bar: #dbe7f5; --p: #4a86c5; --p-low: #9fc0e4; --p-high: #1f3864;
+    --g: #e69138; --cur: #fff4cc; --stripe: #f8fafc; --restart: #c0392b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12161c; --card: #1b2129; --text: #e6ebf1; --muted: #8b96a3; --line: #2a323d;
+      --accent: #7fb0ea; --bar: #24405f; --p: #6ea3dc; --p-low: #3d6d9e; --p-high: #b9d4f2;
+      --g: #f0a457; --cur: #3d3520; --stripe: #1f262f; --restart: #e57368;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+  .wrap { max-width: 1400px; margin: 0 auto; padding: 20px 16px 32px; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; }
+  h1 { margin: 0; font-size: 22px; }
+  .meta, .sub, footer { color: var(--muted); font-size: 12px; }
+  .sub { margin: 4px 0 16px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .tile { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .tile .k { color: var(--muted); font-size: 12px; font-weight: 600; }
+  .tile .v { font-size: 26px; font-weight: 700; line-height: 1.2; margin: 2px 0; }
+  .tile .s { color: var(--muted); font-size: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(560px, 1fr)); gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+  .card.wide { grid-column: 1 / -1; }
+  h2 { margin: 0 0 8px; font-size: 15px; }
+  .chartbox { position: relative; height: 240px; margin-bottom: 10px; }
+  .chartbox.tall { height: 280px; }
+  .scroll { overflow-x: auto; }
+  .daily { max-height: 560px; overflow-y: auto; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { padding: 4px 8px; text-align: right; white-space: nowrap; }
+  th { font-size: 11px; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--line);
+       position: sticky; top: 0; background: var(--card); }
+  th.grp { color: var(--accent); border-bottom: 2px solid var(--accent); text-align: center; }
+  td.l, th.l { text-align: left; }
+  tbody tr:nth-child(even) td { background: var(--stripe); }
+  tbody tr.cur td { background: var(--cur); }
+  td.bar { background-image: linear-gradient(90deg, var(--bar) var(--w), transparent var(--w)) !important; }
+  .when { display: block; font-size: 11px; color: var(--muted); line-height: 1.1; }
+  .err { color: #c0392b; }
+  .cardhead { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .toggle { color: var(--muted); font-size: 12px; cursor: pointer; user-select: none; }
+  .tzpick { margin-left: 10px; white-space: nowrap; }
+  .tzpick select { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line);
+                   border-radius: 6px; padding: 2px 4px; max-width: 260px; }
+  .key-restart { display: inline-block; width: 0; height: 12px; border-left: 2px dashed var(--restart); margin: 0 4px -1px 0; }
+  .toggle input { vertical-align: middle; margin: 0 4px 0 0; accent-color: var(--g); }
+  @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } .tile .v { font-size: 22px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Medivh population</h1>
+    <div class="meta"><span id="meta">Loading…</span>
+      <label class="tzpick">Times in <select id="tz"></select></label></div>
+  </header>
+  <div class="sub" id="sub"></div>
+
+  <section class="tiles" id="tiles"></section>
+
+  <section class="grid">
+    <div class="card wide">
+      <div class="cardhead">
+        <h2>Last 7 days</h2>
+        <span class="toggle" style="cursor:default"><span class="key-restart"></span>server restart</span>
+        <label class="toggle" title="On: guildies get their own axis on the right. Off: guildies share the players axis.">
+          <input type="checkbox" id="guildScale"> Guildies on their own scale
+        </label>
+      </div>
+      <div class="chartbox tall"><canvas id="seriesChart"></canvas></div>
+    </div>
+    <div class="card">
+      <h2>Overview</h2>
+      <div class="scroll"><table id="overview"></table></div>
+    </div>
+    <div class="card">
+      <div class="cardhead">
+        <h2>By day of week</h2>
+        <label class="toggle" title="On: guildies get their own axis on the right. Off: guildies share the players axis.">
+          <input type="checkbox" id="guildScaleDow"> Guildies on their own scale
+        </label>
+      </div>
+      <div class="chartbox"><canvas id="dowChart"></canvas></div>
+      <div class="scroll"><table id="dow"></table></div>
+    </div>
+    <div class="card">
+      <div class="cardhead">
+        <h2>By hour of day</h2>
+        <label class="toggle" title="On: guildies get their own axis on the right. Off: guildies share the players axis.">
+          <input type="checkbox" id="guildScaleHour"> Guildies on their own scale
+        </label>
+      </div>
+      <div class="chartbox"><canvas id="hourChart"></canvas></div>
+      <div class="scroll"><table id="hour"></table></div>
+    </div>
+    <div class="card">
+      <h2>Daily, newest first</h2>
+      <div class="scroll daily"><table id="daily"></table></div>
+    </div>
+  </section>
+
+  <footer style="margin-top:14px"><span id="tzfoot"></span> Refreshes every 5 minutes. <span id="status"></span></footer>
+</div>
+
+<script>
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const DAYS = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
+const DAYS_SHORT = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+const charts = {};
+// "Guildies on their own scale" toggles, one per chart: on by default, each remembered in this browser.
+const scaleToggles = {};   // chart id -> checkbox
+const redraws = {};        // chart id -> redraw with the last data
+function guildScaleToggle(inputId, chartId) {
+  const el = document.getElementById(inputId);
+  const key = chartId === 'seriesChart' ? 'medivh-guild-own-scale' : 'medivh-guild-own-scale-' + chartId;
+  el.checked = localStorage.getItem(key) !== '0';
+  el.addEventListener('change', () => {
+    localStorage.setItem(key, el.checked ? '1' : '0');
+    if (redraws[chartId]) redraws[chartId]();
+  });
+  scaleToggles[chartId] = el;
+}
+guildScaleToggle('guildScale', 'seriesChart');
+guildScaleToggle('guildScaleDow', 'dowChart');
+guildScaleToggle('guildScaleHour', 'hourChart');
+
+// All times from the server are "naive": server wall-clock time stored as UTC, so read them with getUTC*.
+const asDate = iso => new Date(iso + ':00Z');
+const pad = n => String(n).padStart(2, '0');
+const wd = d => (d.getUTCDay() + 6) % 7;
+function t12(iso) { const d = asDate(iso); let h = d.getUTCHours(); const ap = h < 12 ? 'am' : 'pm'; return (h % 12 || 12) + ':' + pad(d.getUTCMinutes()) + ap; }
+function dm(iso) { const d = asDate(iso); return d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()]; }
+function full(iso) { return dm(iso) + ', ' + t12(iso); }
+function hourLabel(h) { return (h % 12 || 12) + (h < 12 ? ' AM' : ' PM'); }
+function num(v, dp) { return v == null ? '–' : Number(v).toFixed(dp || 0); }
+function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+// ---------- time zones ----------
+// The sheet stores server wall-clock time. The page turns every reading into a real instant (u),
+// then into "naive" ms for the chosen zone (wall-clock time stored as UTC, read with getUTC*),
+// and groups by hour/day in that zone. Choice is remembered in this browser; server time is the default.
+const LOCAL_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+const TZ_KEY = 'medivh-tz';
+let raw = null;                 // last data from the server
+const fmts = {};
+function wallMs(u, tz) {        // real instant -> naive ms in tz
+  const f = fmts[tz] || (fmts[tz] = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23',
+    year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }));
+  const o = {};
+  for (const x of f.formatToParts(new Date(u))) o[x.type] = x.value;
+  return Date.UTC(+o.year, +o.month - 1, +o.day, +o.hour % 24, +o.minute, +o.second);
+}
+function zoneToUtc(n, tz) {     // naive ms in tz -> real instant (two passes handle DST)
+  const u1 = n - (wallMs(n, tz) - n);
+  return n - (wallMs(u1, tz) - u1);
+}
+function chosenTz() {
+  const v = localStorage.getItem(TZ_KEY) || 'server';
+  if (v === 'server') return raw ? raw.serverTz : 'Europe/Berlin';
+  if (v === 'local') return LOCAL_TZ;
+  return v;
+}
+function offsetName(tz) {
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'shortOffset' })
+      .formatToParts(new Date()).find(x => x.type === 'timeZoneName').value;
+  } catch (e) { return ''; }
+}
+function setupTzPicker(serverTz) {
+  const sel = document.getElementById('tz');
+  if (sel.options.length) return;
+  const opt = (value, text) => { const o = document.createElement('option'); o.value = value; o.textContent = text; return o; };
+  sel.append(opt('server', 'Server time (' + serverTz.split('/').pop().replace(/_/g, ' ') + ', ' + offsetName(serverTz) + ')'));
+  sel.append(opt('local', 'My time (' + LOCAL_TZ.split('/').pop().replace(/_/g, ' ') + ', ' + offsetName(LOCAL_TZ) + ')'));
+  let zones = [];
+  try { zones = Intl.supportedValuesOf('timeZone'); } catch (e) {
+    zones = ['UTC', 'Europe/London', 'Europe/Berlin', 'Europe/Moscow', 'America/New_York', 'America/Chicago',
+             'America/Denver', 'America/Los_Angeles', 'America/Sao_Paulo', 'Asia/Shanghai', 'Asia/Tokyo', 'Australia/Sydney'];
+  }
+  const grp = document.createElement('optgroup'); grp.label = 'Other time zones';
+  for (const z of zones) grp.append(opt(z, z.replace(/_/g, ' ')));
+  sel.append(grp);
+  const saved = localStorage.getItem(TZ_KEY) || 'server';
+  sel.value = saved;
+  if (sel.value !== saved) sel.value = 'server';        // a saved zone this browser no longer knows
+  sel.addEventListener('change', () => { localStorage.setItem(TZ_KEY, sel.value); if (raw) render(buildView(raw, chosenTz())); });
+}
+
+// ---------- grouping (was in Code.gs) ----------
+const DAY_MS = 86400000, SERIES_DAYS = 7;
+const iso = ms => new Date(ms).toISOString().slice(0, 16);   // naive ms -> "2026-11-26T00:04"
+
+function decode(d) {
+  const rows = [];
+  let n = d.start;
+  for (let i = 0; i < d.p.length; i++) {
+    n += d.dt[i] * 1000;
+    rows.push({ u: zoneToUtc(n, d.serverTz), p: d.p[i], g: d.g[i], mx: d.mx[i], up: d.up[i] });
+  }
+  const skip = d.skipMinutes * 60;
+  rows.forEach((r, i) => {
+    const prev = rows[i - 1];
+    r.ok = r.up >= skip;                                     // left out of averages and lows
+    r.restart = !!prev && r.up < prev.up;                    // uptime went backwards
+    // True peak: max_online changed (or reset) since the previous reading, so the real peak happened
+    // between the two; the very first reading's max_online belongs to a run from before tracking.
+    const jumped = prev && (r.restart || r.mx !== prev.mx);
+    r.tp = jumped ? Math.max(r.mx, r.p) : r.p;
+    r.tpBy = r.tp > r.p;
+  });
+  return rows;
+}
+
+const newBucket = () => ({ n: 0, all: 0, sp: 0, sg: 0, lowP: null, highP: null, lowG: null, highG: null, peak: null });
+// Rows arrive oldest first, so <= / >= keeps the most recent reading on a tie.
+function addToBucket(b, r) {
+  b.all++;
+  if (r.ok) {
+    b.n++; b.sp += r.p; b.sg += r.g;
+    if (!b.lowP || r.p <= b.lowP.v) b.lowP = { v: r.p, t: r.t };
+    if (!b.lowG || r.g <= b.lowG.v) b.lowG = { v: r.g, t: r.t };
+  }
+  if (!b.highP || r.p >= b.highP.v) b.highP = { v: r.p, t: r.t };
+  if (!b.highG || r.g >= b.highG.v) b.highG = { v: r.g, t: r.t };
+  if (!b.peak || r.tp >= b.peak.v) b.peak = { v: r.tp, t: r.t, by: r.tpBy };
+}
+function finishBucket(b) {
+  const pt = x => x ? { v: x.v, t: iso(x.t) } : null;
+  return {
+    readings: b.all,
+    avgP: b.n ? b.sp / b.n : null, avgG: b.n ? b.sg / b.n : null,
+    lowP: pt(b.lowP), highP: pt(b.highP), lowG: pt(b.lowG), highG: pt(b.highG),
+    truePeak: b.peak ? { v: b.peak.v, t: iso(b.peak.t), by: b.peak.by } : null,
+  };
+}
+function overview(rows, from, to) {          // from/to are real instants
+  const sel = rows.filter(r => r.u >= from && r.u <= to);
+  if (!sel.length) return null;
+  const b = newBucket();
+  sel.forEach(r => addToBucket(b, r));
+  const f = finishBucket(b);
+  const okP = sel.filter(r => r.ok).map(r => r.p).sort((a, c) => a - c);
+  const m = okP.length;
+  const firstHigh = sel.find(r => r.p === b.highP.v);       // earliest time the high was reached
+  return {
+    readings: sel.length, restarts: sel.filter(r => r.restart).length,
+    avgP: f.avgP, median: m ? (m % 2 ? okP[(m - 1) / 2] : (okP[m / 2 - 1] + okP[m / 2]) / 2) : null,
+    lowP: f.lowP, highP: { v: b.highP.v, t: iso(firstHigh.t) }, truePeak: f.truePeak,
+    avgG: f.avgG, highG: f.highG, share: f.avgP ? f.avgG / f.avgP : null,
+  };
+}
+
+let decoded = null;
+function buildView(d, tz) {
+  if (d.empty) return d;
+  if (!decoded || decoded.src !== d) decoded = { src: d, rows: decode(d) };
+  const rows = decoded.rows;
+  rows.forEach(r => { r.t = wallMs(r.u, tz); });             // naive ms in the chosen zone
+  const hourB = [], dowB = [], dayB = {};
+  for (let h = 0; h < 24; h++) hourB.push(newBucket());
+  for (let w = 0; w < 7; w++) dowB.push(newBucket());
+  rows.forEach(r => {
+    const dt = new Date(r.t);
+    addToBucket(hourB[dt.getUTCHours()], r);
+    addToBucket(dowB[(dt.getUTCDay() + 6) % 7], r);
+    const k = iso(r.t).slice(0, 10);
+    if (!dayB[k]) dayB[k] = newBucket();
+    addToBucket(dayB[k], r);
+  });
+  const L = rows[rows.length - 1];
+  const series = rows.filter(r => r.u >= L.u - SERIES_DAYS * DAY_MS);
+  return {
+    tz, skipMinutes: d.skipMinutes, readings: rows.length,
+    latest: {
+      t: iso(L.t), players: L.p, guildies: L.g, peakSinceRestart: L.mx, uptimeSeconds: L.up,
+      restartedAt: iso(wallMs(L.u - L.up * 1000, tz)), trackingSince: iso(rows[0].t),
+    },
+    overview: [
+      { label: 'All time',        o: overview(rows, rows[0].u, L.u) },
+      { label: 'Last 7 days',     o: overview(rows, L.u - 7 * DAY_MS, L.u) },
+      { label: 'Last 24 hours',   o: overview(rows, L.u - DAY_MS, L.u) },
+      { label: 'Previous 7 days', o: overview(rows, L.u - 14 * DAY_MS, L.u - 7 * DAY_MS) },
+    ],
+    hours: hourB.map((b, h) => Object.assign({ hour: h }, finishBucket(b))),
+    weekdays: dowB.map((b, w) => Object.assign({ weekday: w }, finishBucket(b))),
+    days: Object.keys(dayB).sort().reverse().map(k => Object.assign({ date: k }, finishBucket(dayB[k]))),
+    series: {
+      t: series.map(r => r.t), p: series.map(r => r.p), g: series.map(r => r.g),
+      // Restart moments (reading minus uptime) inside the window, from readings where uptime went backwards.
+      restarts: series.filter(r => r.restart).map(r => r.u - r.up * 1000)
+                      .filter(u => u >= series[0].u).map(u => wallMs(u, tz)),
+    },
+  };
+}
+
+// ---------- loading ----------
+// The Apps Script web app's /exec URL. Outside Apps Script (e.g. GitHub Pages) the page fetches
+// API_URL?data=1, which returns JSON. fetch() sends no Google login cross-site, so it is not hit by
+// Google's multi-account "unable to open the file" bug.
+const API_URL = 'https://script.google.com/macros/s/AKfycbySYHvOJbogS_NQX3IXc56rmcPSGvkRVdfywpObtx8ZtxxRfn5y8m-rQo9vVmOhOA8M/exec';
+
+function load() {
+  document.getElementById('status').textContent = 'Loading…';
+  const ok = s => {
+    try {
+      raw = typeof s === 'string' ? JSON.parse(s) : s;
+      if (!raw.empty) setupTzPicker(raw.serverTz);
+      render(buildView(raw, chosenTz()));
+      document.getElementById('status').textContent =
+        'Fetched ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + ' (your time).';
+      document.getElementById('status').className = '';
+    } catch (e) { fail(e); }
+  };
+  if (window.google && google.script && google.script.run) {
+    google.script.run.withSuccessHandler(ok).withFailureHandler(fail).getData();
+  } else {
+    fetch(API_URL + '?data=1', { credentials: 'omit', cache: 'no-store' })
+      .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+      .then(t => {
+        if (t.trim().charAt(0) !== '{') throw new Error('The web app did not return data. Is it deployed with access "Anyone" and the latest version?');
+        ok(t);
+      })
+      .catch(e => fail(/fetch/i.test(e.message)
+        ? new Error('Could not reach the web app (' + e.message + '). Is it deployed with access "Anyone" and the latest version?')
+        : e));
+  }
+}
+function fail(e) {
+  const el = document.getElementById('status');
+  el.textContent = 'Error: ' + ((e && e.message) || e);
+  el.className = 'err';
+}
+
+function render(d) {
+  if (d.empty) { document.getElementById('meta').textContent = 'No readings yet.'; return; }
+  const L = d.latest;
+  const nowD = asDate(L.t);
+  document.getElementById('meta').textContent =
+    'Last reading ' + DAYS_SHORT[wd(nowD)] + ' ' + full(L.t) + ' · tracking since ' + dm(L.trackingSince) + ' ' + asDate(L.trackingSince).getUTCFullYear();
+  const zoneText = (d.tz === raw.serverTz ? 'Server time' : 'Times in ' + d.tz.replace(/_/g, ' ')) + ' (' + offsetName(d.tz) + ').';
+  document.getElementById('tzfoot').textContent = zoneText;
+  document.getElementById('sub').textContent =
+    'Realm Medivh on RavenCraft. ' + zoneText + ' Averages and lows skip the first ' + d.skipMinutes +
+    ' minutes after a server restart; highs count every reading; true peaks come from the server’s own max_online count. ' + d.readings.toLocaleString() + ' readings.';
+
+  // Tiles
+  const withAvg = arr => arr.filter(x => x.avgP != null);
+  const busiestH = withAvg(d.hours).reduce((a, b) => b.avgP > a.avgP ? b : a);
+  const quietH = withAvg(d.hours).reduce((a, b) => b.avgP < a.avgP ? b : a);
+  const busiestD = withAvg(d.weekdays).reduce((a, b) => b.avgP > a.avgP ? b : a);
+  const quietD = withAvg(d.weekdays).reduce((a, b) => b.avgP < a.avgP ? b : a);
+  const week = d.overview[1].o;
+  const tiles = [
+    ['Players online', L.players, week ? '7-day average ' + num(week.avgP) : ''],
+    ['Guildies online', L.guildies, L.players ? Math.round(L.guildies / L.players * 100) + '% of players online' : ''],
+    ['Peak since restart', L.peakSinceRestart, 'restarted ' + DAYS_SHORT[wd(asDate(L.restartedAt))] + ' ' + t12(L.restartedAt)],
+    ['Server uptime', num(L.uptimeSeconds / 86400, 1) + ' days', ''],
+    ['Busiest hour', hourLabel(busiestH.hour), 'avg ' + num(busiestH.avgP) + ', quietest ' + hourLabel(quietH.hour)],
+    ['Busiest day', DAYS[busiestD.weekday], 'avg ' + num(busiestD.avgP) + ', quietest ' + DAYS[quietD.weekday]],
+  ];
+  document.getElementById('tiles').innerHTML = tiles.map(t =>
+    `<div class="tile"><div class="k">${esc(t[0])}</div><div class="v">${esc(t[1])}</div><div class="s">${esc(t[2])}</div></div>`).join('');
+
+  renderOverview(d.overview);
+  bucketTable('hour', 'Hour', d.hours.map(h => ({ label: hourLabel(h.hour), cur: h.hour === nowD.getUTCHours(), b: h })), true);
+  bucketTable('dow', 'Day', d.weekdays.map(w => ({ label: DAYS[w.weekday], cur: w.weekday === wd(nowD), b: w })), true);
+  bucketTable('daily', 'Date', d.days.map(x => ({ label: DAYS_SHORT[wd(asDate(x.date + 'T00:00'))] + ' ' + dm(x.date + 'T00:00'), cur: false, b: x })), false);
+
+  seriesChart(d.series);
+  profileChart('hourChart', d.hours.map(h => hourLabel(h.hour)), d.hours);
+  profileChart('dowChart', DAYS_SHORT, d.weekdays);
+}
+
+function hl(x, showDate) {
+  if (!x) return '<td>–</td>';
+  return `<td>${x.v}<span class="when">${showDate ? full(x.t) : t12(x.t)}</span></td>`;
+}
+
+// True peak cell: "by" means the peak happened between the previous reading and this one.
+function tp(x, showDate) {
+  if (!x) return '<td>–</td>';
+  return `<td>${x.v}<span class="when">${x.by ? 'by ' : ''}${showDate ? full(x.t) : t12(x.t)}</span></td>`;
+}
+
+function bucketTable(id, head, items, showDate) {
+  const max = Math.max(1, ...items.map(i => (i.b.highP ? i.b.highP.v : 0)));
+  let h = `<thead><tr><th class="l"></th><th class="grp" colspan="4">Players</th><th class="grp" colspan="3">Guildies</th></tr>
+    <tr><th class="l">${head}</th><th>Avg</th><th>Lowest</th><th>Highest</th><th title="From the server's own max_online count">True peak</th><th>Avg</th><th>Lowest</th><th>Highest</th></tr></thead><tbody>`;
+  for (const i of items) {
+    const b = i.b;
+    const w = b.avgP == null ? 0 : (b.avgP / max * 100).toFixed(1);
+    h += `<tr class="${i.cur ? 'cur' : ''}"><td class="l">${esc(i.label)}</td>
+      <td class="bar" style="--w:${w}%"><b>${num(b.avgP, 1)}</b></td>${hl(b.lowP, showDate)}${hl(b.highP, showDate)}${tp(b.truePeak, showDate)}
+      <td>${num(b.avgG, 1)}</td>${hl(b.lowG, showDate)}${hl(b.highG, showDate)}</tr>`;
+  }
+  document.getElementById(id).innerHTML = h + '</tbody>';
+}
+
+function renderOverview(ov) {
+  const cols = ov.filter(c => c.o);
+  const row = (label, f) => `<tr><td class="l">${label}</td>${cols.map(c => `<td>${f(c.o)}</td>`).join('')}</tr>`;
+  document.getElementById('overview').innerHTML =
+    `<thead><tr><th class="l"></th>${cols.map(c => `<th>${c.label}</th>`).join('')}</tr></thead><tbody>` +
+    row('Average players', o => `<b>${num(o.avgP, 1)}</b>`) +
+    row('Median players', o => num(o.median)) +
+    row('Lowest players', o => o.lowP ? `${o.lowP.v}<span class="when">${full(o.lowP.t)}</span>` : '–') +
+    row('Highest players', o => `${o.highP.v}<span class="when">first ${full(o.highP.t)}</span>`) +
+    row('True peak (server)', o => o.truePeak ? `${o.truePeak.v}<span class="when">${o.truePeak.by ? 'by ' : ''}${full(o.truePeak.t)}</span>` : '–') +
+    row('Average guildies', o => num(o.avgG, 1)) +
+    row('Most guildies', o => o.highG ? `${o.highG.v}<span class="when">${full(o.highG.t)}</span>` : '–') +
+    row('Guildies as share', o => o.share == null ? '–' : (o.share * 100).toFixed(1) + '%') +
+    row('Readings', o => o.readings.toLocaleString()) +
+    row('Server restarts', o => o.restarts) +
+    '</tbody>';
+}
+
+function baseOptions() {
+  Chart.defaults.color = css('--muted');
+  Chart.defaults.borderColor = css('--line');
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  return {
+    responsive: true, maintainAspectRatio: false, animation: false,
+    interaction: { mode: 'index', intersect: false },
+    plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } } },
+  };
+}
+
+function seriesChart(s) {
+  redraws.seriesChart = () => seriesChart(s);
+  const own = scaleToggles.seriesChart.checked;
+  const first = s.t[0], last = s.t[s.t.length - 1];
+  const opts = baseOptions();
+  opts.scales = {
+    x: { type: 'linear', min: first, max: last,
+         // one tick per midnight (in the chosen zone)
+         afterBuildTicks: axis => {
+           const ticks = [];
+           for (let m = Math.ceil(first / 86400000) * 86400000; m <= last; m += 86400000) ticks.push({ value: m });
+           axis.ticks = ticks;
+         },
+         ticks: { callback: v => { const d = new Date(v); return DAYS_SHORT[wd(d)] + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()]; } } },
+    y: { beginAtZero: true, title: { display: true, text: own ? 'Players' : 'Online' } },
+    y1: { display: own, position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'Guildies' } },
+  };
+  opts.plugins.tooltip = { callbacks: { title: items => { const d = new Date(items[0].parsed.x); return DAYS_SHORT[wd(d)] + ' ' + full(d.toISOString().slice(0, 16)); } } };
+  opts.elements = { point: { radius: 0 } };
+  // Dashed vertical line with a small label at each server restart.
+  const restarts = (s.restarts || []).filter(t => t >= first && t <= last);
+  const restartLines = {
+    id: 'restartLines',
+    afterDatasetsDraw(chart) {
+      const { ctx, chartArea: a, scales: { x } } = chart;
+      const color = css('--restart');
+      ctx.save();
+      ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+      ctx.font = '11px ' + Chart.defaults.font.family; ctx.textBaseline = 'top';
+      for (const t of restarts) {
+        const px = Math.round(x.getPixelForValue(t)) + 0.5;
+        ctx.beginPath(); ctx.moveTo(px, a.top); ctx.lineTo(px, a.bottom); ctx.stroke();
+        const label = 'restart ' + t12(new Date(t).toISOString().slice(0, 16));
+        const w = ctx.measureText(label).width;
+        const lx = px + 6 + w > a.right ? px - 6 - w : px + 4;
+        ctx.fillStyle = css('--card'); ctx.globalAlpha = 0.85;
+        ctx.fillRect(lx - 2, a.top + 1, w + 4, 15);
+        ctx.globalAlpha = 1; ctx.fillStyle = color;
+        ctx.fillText(label, lx, a.top + 3);
+      }
+      ctx.restore();
+    },
+  };
+  draw('seriesChart', {
+    type: 'line',
+    plugins: [restartLines],
+    data: { datasets: [
+      // Lower "order" is drawn last, so Guildies sits on top of the Players fill.
+      { label: 'Players', data: s.t.map((t, i) => ({ x: t, y: s.p[i] })), borderColor: css('--p'), backgroundColor: css('--bar'), fill: true, borderWidth: 1.5, tension: 0.2, order: 2 },
+      { label: 'Guildies', data: s.t.map((t, i) => ({ x: t, y: s.g[i] })), borderColor: css('--g'), backgroundColor: css('--g'), borderWidth: 2, tension: 0.2, order: 1, yAxisID: own ? 'y1' : 'y' },
+    ] },
+    options: opts,
+  });
+}
+
+function profileChart(id, labels, buckets) {
+  redraws[id] = () => profileChart(id, labels, buckets);
+  const own = scaleToggles[id].checked;
+  const opts = baseOptions();
+  opts.scales = {
+    y: { beginAtZero: true, title: { display: true, text: own ? 'Players' : 'Online' } },
+    y1: { display: own, position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'Guildies' } },
+  };
+  const v = (b, k) => b[k] ? b[k].v : null;
+  draw(id, {
+    data: { labels, datasets: [
+      { type: 'bar', label: 'Avg players', data: buckets.map(b => b.avgP), backgroundColor: css('--p'), order: 3 },
+      { type: 'line', label: 'Lowest', data: buckets.map(b => v(b, 'lowP')), borderColor: css('--p-low'), borderDash: [5, 4], pointRadius: 0, order: 1 },
+      { type: 'line', label: 'Highest', data: buckets.map(b => v(b, 'highP')), borderColor: css('--p-high'), borderDash: [5, 4], pointRadius: 0, order: 1 },
+      { type: 'line', label: 'True peak', data: buckets.map(b => v(b, 'truePeak')), borderColor: css('--p-high'), borderDash: [1, 3], pointRadius: 0, order: 1 },
+      { type: 'line', label: 'Avg guildies', data: buckets.map(b => b.avgG), borderColor: css('--g'), pointRadius: 0, yAxisID: own ? 'y1' : 'y', order: 2 },
+    ] },
+    options: opts,
+  });
+}
+
+function draw(id, config) {
+  if (charts[id]) charts[id].destroy();
+  charts[id] = new Chart(document.getElementById(id), config);
+}
+
+load();
+setInterval(load, 5 * 60 * 1000);
+</script>
+</body>
+</html>
