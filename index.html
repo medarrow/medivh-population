@@ -109,8 +109,8 @@
       <div class="cardhead">
         <h2>Last 7 days</h2>
         <span class="toggle" style="cursor:default"><span class="key-restart"></span>server restart</span>
-        <label class="toggle" title="On: guildies get their own axis on the right. Off: guildies share the players axis.">
-          <input type="checkbox" id="guildScale"> Guildies on their own scale
+        <label class="toggle" title="On: OwO members get their own axis on the right. Off: they share the players axis.">
+          <input type="checkbox" id="guildScale"> OwO on its own scale
         </label>
       </div>
       <div class="chartbox tall"><canvas id="seriesChart"></canvas></div>
@@ -122,8 +122,8 @@
     <div class="card">
       <div class="cardhead">
         <h2>By day of week</h2>
-        <label class="toggle" title="On: guildies get their own axis on the right. Off: guildies share the players axis.">
-          <input type="checkbox" id="guildScaleDow"> Guildies on their own scale
+        <label class="toggle" title="On: OwO members get their own axis on the right. Off: they share the players axis.">
+          <input type="checkbox" id="guildScaleDow"> OwO on its own scale
         </label>
       </div>
       <div class="chartbox"><canvas id="dowChart"></canvas></div>
@@ -132,8 +132,8 @@
     <div class="card">
       <div class="cardhead">
         <h2>By hour of day</h2>
-        <label class="toggle" title="On: guildies get their own axis on the right. Off: guildies share the players axis.">
-          <input type="checkbox" id="guildScaleHour"> Guildies on their own scale
+        <label class="toggle" title="On: OwO members get their own axis on the right. Off: they share the players axis.">
+          <input type="checkbox" id="guildScaleHour"> OwO on its own scale
         </label>
       </div>
       <div class="chartbox"><canvas id="hourChart"></canvas></div>
@@ -153,7 +153,7 @@ const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov
 const DAYS = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
 const DAYS_SHORT = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 const charts = {};
-// "Guildies on their own scale" toggles, one per chart: on by default, each remembered in this browser.
+// "OwO on its own scale" toggles, one per chart: on by default, each remembered in this browser.
 const scaleToggles = {};   // chart id -> checkbox
 const redraws = {};        // chart id -> redraw with the last data
 function guildScaleToggle(inputId, chartId) {
@@ -399,7 +399,7 @@ function render(d) {
   const week = d.overview[1].o;
   const tiles = [
     ['Players online', L.players, week ? '7-day average ' + num(week.avgP) : ''],
-    ['Guildies online', L.guildies, L.players ? Math.round(L.guildies / L.players * 100) + '% of players online' : ''],
+    ['OwO members online', L.guildies, L.players ? Math.round(L.guildies / L.players * 100) + '% of players online' : ''],
     ['Peak since restart', L.peakSinceRestart, 'restarted ' + DAYS_SHORT[wd(asDate(L.restartedAt))] + ' ' + t12(L.restartedAt)],
     ['Server uptime', num(L.uptimeSeconds / 86400, 1) + ' days', ''],
     ['Busiest hour', hourLabel(busiestH.hour), 'avg ' + num(busiestH.avgP) + ', quietest ' + hourLabel(quietH.hour)],
@@ -502,7 +502,7 @@ function bucketTable(id, head, items, showDate) {
     return `<th class="sort${n === 0 ? ' l' : ''}${on ? ' on' : ''}" data-col="${n}" tabindex="0" aria-sort="${state}" title="${esc(tip)}">` +
       `${esc(n === 0 ? head : c.label)}<span class="arrow">${on ? (s.dir === 1 ? '▲' : '▼') : ''}</span></th>`;
   }).join('');
-  let h = `<thead><tr><th class="l"></th><th class="grp" colspan="4">Players</th><th class="grp" colspan="3">Guildies</th></tr>
+  let h = `<thead><tr><th class="l"></th><th class="grp" colspan="4">Players</th><th class="grp" colspan="3">OwO guild</th></tr>
     <tr>${ths}</tr></thead><tbody>`;
   for (const i of sortItems(items, s)) {
     const b = i.b;
@@ -524,9 +524,9 @@ function renderOverview(ov) {
     row('Lowest players', o => o.lowP ? `${o.lowP.v}<span class="when">${full(o.lowP.t)}</span>` : '–') +
     row('Highest players', o => `${o.highP.v}<span class="when">first ${full(o.highP.t)}</span>`) +
     row('True peak (server)', o => o.truePeak ? `${o.truePeak.v}<span class="when">${o.truePeak.by ? 'by ' : ''}${full(o.truePeak.t)}</span>` : '–') +
-    row('Average guildies', o => num(o.avgG, 1)) +
-    row('Most guildies', o => o.highG ? `${o.highG.v}<span class="when">${full(o.highG.t)}</span>` : '–') +
-    row('Guildies as share', o => o.share == null ? '–' : (o.share * 100).toFixed(1) + '%') +
+    row('Average OwO members', o => num(o.avgG, 1)) +
+    row('Most OwO members', o => o.highG ? `${o.highG.v}<span class="when">${full(o.highG.t)}</span>` : '–') +
+    row('OwO share of players', o => o.share == null ? '–' : (o.share * 100).toFixed(1) + '%') +
     row('Readings', o => o.readings.toLocaleString()) +
     row('Server restarts', o => o.restarts) +
     '</tbody>';
@@ -558,7 +558,7 @@ function seriesChart(s) {
          },
          ticks: { callback: v => { const d = new Date(v); return DAYS_SHORT[wd(d)] + ' ' + d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()]; } } },
     y: { beginAtZero: true, title: { display: true, text: own ? 'Players' : 'Online' } },
-    y1: { display: own, position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'Guildies' } },
+    y1: { display: own, position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'OwO members' } },
   };
   opts.plugins.tooltip = { callbacks: { title: items => { const d = new Date(items[0].parsed.x); return DAYS_SHORT[wd(d)] + ' ' + full(d.toISOString().slice(0, 16)); } } };
   opts.elements = { point: { radius: 0 } };
@@ -590,9 +590,9 @@ function seriesChart(s) {
     type: 'line',
     plugins: [restartLines],
     data: { datasets: [
-      // Lower "order" is drawn last, so Guildies sits on top of the Players fill.
+      // Lower "order" is drawn last, so the OwO line sits on top of the Players fill.
       { label: 'Players', data: s.t.map((t, i) => ({ x: t, y: s.p[i] })), borderColor: css('--p'), backgroundColor: css('--bar'), fill: true, borderWidth: 1.5, tension: 0.2, order: 2 },
-      { label: 'Guildies', data: s.t.map((t, i) => ({ x: t, y: s.g[i] })), borderColor: css('--g'), backgroundColor: css('--g'), borderWidth: 2, tension: 0.2, order: 1, yAxisID: own ? 'y1' : 'y' },
+      { label: 'OwO members', data: s.t.map((t, i) => ({ x: t, y: s.g[i] })), borderColor: css('--g'), backgroundColor: css('--g'), borderWidth: 2, tension: 0.2, order: 1, yAxisID: own ? 'y1' : 'y' },
     ] },
     options: opts,
   });
@@ -604,7 +604,7 @@ function profileChart(id, labels, buckets) {
   const opts = baseOptions();
   opts.scales = {
     y: { beginAtZero: true, title: { display: true, text: own ? 'Players' : 'Online' } },
-    y1: { display: own, position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'Guildies' } },
+    y1: { display: own, position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'OwO members' } },
   };
   const v = (b, k) => b[k] ? b[k].v : null;
   draw(id, {
@@ -613,7 +613,7 @@ function profileChart(id, labels, buckets) {
       { type: 'line', label: 'Lowest', data: buckets.map(b => v(b, 'lowP')), borderColor: css('--p-low'), borderDash: [5, 4], pointRadius: 0, order: 1 },
       { type: 'line', label: 'Highest', data: buckets.map(b => v(b, 'highP')), borderColor: css('--p-high'), borderDash: [5, 4], pointRadius: 0, order: 1 },
       { type: 'line', label: 'True peak', data: buckets.map(b => v(b, 'truePeak')), borderColor: css('--p-high'), borderDash: [1, 3], pointRadius: 0, order: 1 },
-      { type: 'line', label: 'Avg guildies', data: buckets.map(b => b.avgG), borderColor: css('--g'), pointRadius: 0, yAxisID: own ? 'y1' : 'y', order: 2 },
+      { type: 'line', label: 'Avg OwO members', data: buckets.map(b => b.avgG), borderColor: css('--g'), pointRadius: 0, yAxisID: own ? 'y1' : 'y', order: 2 },
     ] },
     options: opts,
   });
