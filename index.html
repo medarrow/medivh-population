@@ -47,7 +47,7 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
          font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
-  .wrap { max-width: 1400px; margin: 0 auto; padding: 20px 16px 32px; }
+  .wrap { max-width: 1800px; margin: 0 auto; padding: 20px 16px 32px; }
   header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; }
   h1 { margin: 0; font-size: 22px; }
   .meta, .sub, footer { color: var(--muted); font-size: 12px; }
@@ -57,7 +57,9 @@
   .tile .k { color: var(--muted); font-size: 12px; font-weight: 600; }
   .tile .v { font-size: 26px; font-weight: 700; line-height: 1.2; margin: 2px 0; }
   .tile .s { color: var(--muted); font-size: 12px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(560px, 1fr)); gap: 14px; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  /* Two cards side by side only when each is wide enough for the full tables; otherwise stack them. */
+  @media (max-width: 1500px) { .grid { grid-template-columns: minmax(0, 1fr); } }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0; }
   .card.wide { grid-column: 1 / -1; }
   h2 { margin: 0 0 8px; font-size: 15px; }
@@ -66,13 +68,13 @@
   .scroll { overflow-x: auto; }
   .daily { max-height: 560px; overflow-y: auto; }
   table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
-  th, td { padding: 4px 8px; text-align: right; white-space: nowrap; }
+  th, td { padding: 4px 6px; text-align: right; white-space: nowrap; }
   th { font-size: 11px; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--line);
        position: sticky; top: 0; background: var(--card); }
   th.grp { color: var(--accent); border-bottom: 2px solid var(--accent); text-align: center; }
   th.grp.owo { color: var(--g); border-bottom-color: var(--g); }
   /* Divider between the Players and OwO guild column groups */
-  th.gs, td.gs { border-left: 2px solid var(--sep); padding-left: 14px; }
+  th.gs, td.gs { border-left: 2px solid var(--sep); padding-left: 10px; }
   td.l, th.l { text-align: left; }
   tbody tr:nth-child(even) td { background: var(--stripe); }
   tbody tr.cur td { background: var(--cur); }
@@ -90,7 +92,7 @@
                    border-radius: 6px; padding: 2px 4px; max-width: 260px; }
   .key-restart { display: inline-block; width: 0; height: 12px; border-left: 2px dashed var(--restart); margin: 0 4px -1px 0; }
   .toggle input { vertical-align: middle; margin: 0 4px 0 0; accent-color: var(--g); }
-  @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } .tile .v { font-size: 22px; } }
+  @media (max-width: 640px) { .tile .v { font-size: 22px; } }
 </style>
 </head>
 <body>
