@@ -326,10 +326,13 @@ function buildView(d, tz) {
   const hourB = [], dowB = [], dayB = {};
   for (let h = 0; h < 24; h++) hourB.push(newBucket());
   for (let w = 0; w < 7; w++) dowB.push(newBucket());
+  // Average players for each hour of each weekday, for the busiest/quietest hour of every day.
+  const dowHour = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => ({ n: 0, sp: 0 })));
   rows.forEach(r => {
     const dt = new Date(r.t);
     addToBucket(hourB[dt.getUTCHours()], r);
     addToBucket(dowB[(dt.getUTCDay() + 6) % 7], r);
+    if (r.ok) { const c = dowHour[(dt.getUTCDay() + 6) % 7][dt.getUTCHours()]; c.n++; c.sp += r.p; }
     const k = iso(r.t).slice(0, 10);
     if (!dayB[k]) dayB[k] = newBucket();
     addToBucket(dayB[k], r);
@@ -349,7 +352,17 @@ function buildView(d, tz) {
       { label: 'Previous 7 days', o: overview(rows, L.u - 14 * DAY_MS, L.u - 7 * DAY_MS) },
     ],
     hours: hourB.map((b, h) => Object.assign({ hour: h }, finishBucket(b))),
-    weekdays: dowB.map((b, w) => Object.assign({ weekday: w }, finishBucket(b))),
+    weekdays: dowB.map((b, w) => {
+      // Busiest/quietest hour by average players; ties go to the earlier hour.
+      let busiest = null, quietest = null;
+      dowHour[w].forEach((c, h) => {
+        if (!c.n) return;
+        const a = c.sp / c.n;
+        if (!busiest || a > busiest.avg) busiest = { hour: h, avg: a };
+        if (!quietest || a < quietest.avg) quietest = { hour: h, avg: a };
+      });
+      return Object.assign({ weekday: w, busiest, quietest }, finishBucket(b));
+    }),
     days: Object.keys(dayB).sort().reverse().map(k => Object.assign({ date: k }, finishBucket(dayB[k]))),
     series: {
       t: series.map(r => r.t), p: series.map(r => r.p), g: series.map(r => r.g),
@@ -431,7 +444,8 @@ function render(d) {
 
   renderOverview(d.overview);
   bucketTable('hour', 'Hour', d.hours.map(h => ({ label: hourLabel(h.hour), key: h.hour, cur: h.hour === nowD.getUTCHours(), b: h })), true);
-  bucketTable('dow', 'Day', d.weekdays.map(w => ({ label: DAYS[w.weekday], key: w.weekday, cur: w.weekday === wd(nowD), b: w })), true);
+  bucketTable('dow', 'Day', d.weekdays.map(w => ({ label: DAYS[w.weekday], key: w.weekday,
+    sub: w.busiest ? 'busiest ' + hourLabel(w.busiest.hour) + ' · quietest ' + hourLabel(w.quietest.hour) : '', cur: w.weekday === wd(nowD), b: w })), true);
   bucketTable('daily', 'Date', d.days.map(x => ({ label: DAYS_SHORT[wd(asDate(x.date + 'T00:00'))] + ' ' + dm(x.date + 'T00:00'), key: x.date, cur: false, b: x })), false);
 
   seriesChart(d.series);
@@ -530,7 +544,7 @@ function bucketTable(id, head, items, showDate) {
   for (const i of sortItems(items, s)) {
     const b = i.b;
     const w = b.avgP == null ? 0 : (b.avgP / max * 100).toFixed(1);
-    h += `<tr class="${i.cur ? 'cur' : ''}"><td class="l">${esc(i.label)}</td>
+    h += `<tr class="${i.cur ? 'cur' : ''}"><td class="l">${esc(i.label)}${i.sub ? `<span class="when">${esc(i.sub)}</span>` : ''}</td>
       <td class="bar" style="--w:${w}%"><b>${num(b.avgP, 1)}</b></td>${hl(b.lowP, showDate)}${hl(b.highP, showDate)}${tp(b.truePeak, showDate)}
       ${OWO ? `<td class="gs">${num(b.avgG, 1)}</td>${hl(b.lowG, showDate)}${hl(b.highG, showDate)}` : ''}</tr>`;
   }
@@ -562,7 +576,11 @@ function baseOptions() {
   return {
     responsive: true, maintainAspectRatio: false, animation: false,
     interaction: { mode: 'index', intersect: false },
-    plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } } },
+    plugins: {
+      legend: { position: 'bottom', labels: { boxWidth: 12 } },
+      // At most one decimal (82.933 -> 82.9, 40 stays 40).
+      tooltip: { callbacks: { label: c => c.dataset.label + ': ' + (c.parsed.y == null ? '–' : +c.parsed.y.toFixed(1)) } },
+    },
   };
 }
 
@@ -583,7 +601,7 @@ function seriesChart(s) {
     y: { beginAtZero: true, title: { display: true, text: own || !OWO ? 'Players' : 'Online' } },
     y1: { display: own, position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'OwO members' } },
   };
-  opts.plugins.tooltip = { callbacks: { title: items => { const d = new Date(items[0].parsed.x); return DAYS_SHORT[wd(d)] + ' ' + full(d.toISOString().slice(0, 16)); } } };
+  opts.plugins.tooltip.callbacks.title = items => { const d = new Date(items[0].parsed.x); return DAYS_SHORT[wd(d)] + ' ' + full(d.toISOString().slice(0, 16)); };
   opts.elements = { point: { radius: 0 } };
   // Dashed vertical line with a small label at each server restart.
   const restarts = (s.restarts || []).filter(t => t >= first && t <= last);
@@ -630,6 +648,14 @@ function profileChart(id, labels, buckets) {
     y1: { display: own, position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'OwO members' } },
   };
   const v = (b, k) => b[k] ? b[k].v : null;
+  // Day-of-week chart: busiest and quietest hour of that day under the values.
+  opts.plugins.tooltip.callbacks.footer = items => {
+    const b = buckets[items[0].dataIndex];
+    if (!b || !b.busiest) return '';
+    return ['Busiest hour: ' + hourLabel(b.busiest.hour) + ' (avg ' + b.busiest.avg.toFixed(1) + ')',
+            'Quietest hour: ' + hourLabel(b.quietest.hour) + ' (avg ' + b.quietest.avg.toFixed(1) + ')'];
+  };
+  opts.plugins.tooltip.footerFont = { weight: 'normal' };
   draw(id, {
     data: { labels, datasets: [
       { type: 'bar', label: 'Avg players', data: buckets.map(b => b.avgP), backgroundColor: css('--p'), order: 3 },
