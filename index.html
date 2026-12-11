@@ -30,14 +30,14 @@
   }
   applyTheme();
 
-  // OwO stats: on by default. ?owo=0 / ?owo=1 in the address picks it for that visit (not saved);
+  // OwO stats: off by default. ?owo=0 / ?owo=1 in the address picks it for that visit (not saved);
   // otherwise the last choice made with the header switch in this browser is used.
   var OWO_KEY = 'medivh-owo';
   var OWO = (function () {
     var q = null;
     try { q = new URLSearchParams(location.search).get('owo'); } catch (e) {}
     if (q !== null) { q = q.toLowerCase(); if (/^(0|off|false|no)$/.test(q)) return false; if (/^(1|on|true|yes)$/.test(q)) return true; }
-    try { return localStorage.getItem(OWO_KEY) !== '0'; } catch (e) { return true; }
+    try { return localStorage.getItem(OWO_KEY) === '1'; } catch (e) { return false; }
   })();
   if (!OWO) document.documentElement.classList.add('no-owo');
 </script>
@@ -70,7 +70,7 @@
   .tile .s { color: var(--muted); font-size: 12px; }
   .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
   /* Two cards side by side only when each is wide enough for the full tables; otherwise stack them. */
-  @media (max-width: 1500px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 1600px) { .grid { grid-template-columns: minmax(0, 1fr); } }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0; }
   .card.wide { grid-column: 1 / -1; }
   h2 { margin: 0 0 8px; font-size: 15px; }
@@ -117,7 +117,7 @@
       <label class="tzpick">Theme <select id="theme">
         <option value="auto">Auto (device)</option><option value="light">Light</option><option value="dark">Dark</option>
       </select></label>
-      <label class="tzpick" title="Show or hide the OwO guild's numbers. Add ?owo=0 to the link to open the page with them hidden.">
+      <label class="tzpick" title="Show or hide the OwO guild's numbers. Add ?owo=1 to the link to open the page with them shown.">
         <input type="checkbox" id="owoToggle"> OwO stats</label></div>
   </header>
   <div class="sub" id="sub"></div>
@@ -317,6 +317,19 @@ function overview(rows, from, to) {          // from/to are real instants
   };
 }
 
+// Busiest and quietest of a list of {n, sp} cells by average players; ties go to the earlier one.
+// name(i) labels cell i (an hour for a weekday, a weekday for an hour).
+function busyQuiet(cells, name) {
+  let busiest = null, quietest = null;
+  cells.forEach((c, i) => {
+    if (!c.n) return;
+    const avg = c.sp / c.n;
+    if (!busiest || avg > busiest.avg) busiest = { name: name(i), avg };
+    if (!quietest || avg < quietest.avg) quietest = { name: name(i), avg };
+  });
+  return { busiest, quietest };
+}
+
 let decoded = null;
 function buildView(d, tz) {
   if (d.empty) return d;
@@ -351,18 +364,12 @@ function buildView(d, tz) {
       { label: 'Last 24 hours',   o: overview(rows, L.u - DAY_MS, L.u) },
       { label: 'Previous 7 days', o: overview(rows, L.u - 14 * DAY_MS, L.u - 7 * DAY_MS) },
     ],
-    hours: hourB.map((b, h) => Object.assign({ hour: h }, finishBucket(b))),
-    weekdays: dowB.map((b, w) => {
-      // Busiest/quietest hour by average players; ties go to the earlier hour.
-      let busiest = null, quietest = null;
-      dowHour[w].forEach((c, h) => {
-        if (!c.n) return;
-        const a = c.sp / c.n;
-        if (!busiest || a > busiest.avg) busiest = { hour: h, avg: a };
-        if (!quietest || a < quietest.avg) quietest = { hour: h, avg: a };
-      });
-      return Object.assign({ weekday: w, busiest, quietest }, finishBucket(b));
-    }),
+    // For each hour, the weekday with the most / fewest players at that hour.
+    hours: hourB.map((b, h) => Object.assign({ hour: h },
+      busyQuiet(dowHour.map(day => day[h]), w => DAYS[w]), finishBucket(b))),
+    // For each weekday, the hour with the most / fewest players on that day.
+    weekdays: dowB.map((b, w) => Object.assign({ weekday: w },
+      busyQuiet(dowHour[w], hourLabel), finishBucket(b))),
     days: Object.keys(dayB).sort().reverse().map(k => Object.assign({ date: k }, finishBucket(dayB[k]))),
     series: {
       t: series.map(r => r.t), p: series.map(r => r.p), g: series.map(r => r.g),
@@ -443,9 +450,10 @@ function render(d) {
     `<div class="tile"><div class="k">${esc(t[0])}</div><div class="v">${esc(t[1])}</div><div class="s">${esc(t[2])}</div></div>`).join('');
 
   renderOverview(d.overview);
-  bucketTable('hour', 'Hour', d.hours.map(h => ({ label: hourLabel(h.hour), key: h.hour, cur: h.hour === nowD.getUTCHours(), b: h })), true);
+  bucketTable('hour', 'Hour', d.hours.map(h => ({ label: hourLabel(h.hour), key: h.hour,
+    sub: h.busiest ? 'busiest ' + h.busiest.name.slice(0, 3) + ' · quietest ' + h.quietest.name.slice(0, 3) : '', cur: h.hour === nowD.getUTCHours(), b: h })), true);
   bucketTable('dow', 'Day', d.weekdays.map(w => ({ label: DAYS[w.weekday], key: w.weekday,
-    sub: w.busiest ? 'busiest ' + hourLabel(w.busiest.hour) + ' · quietest ' + hourLabel(w.quietest.hour) : '', cur: w.weekday === wd(nowD), b: w })), true);
+    sub: w.busiest ? 'busiest ' + w.busiest.name + ' · quietest ' + w.quietest.name : '', cur: w.weekday === wd(nowD), b: w })), true);
   bucketTable('daily', 'Date', d.days.map(x => ({ label: DAYS_SHORT[wd(asDate(x.date + 'T00:00'))] + ' ' + dm(x.date + 'T00:00'), key: x.date, cur: false, b: x })), false);
 
   seriesChart(d.series);
@@ -648,12 +656,13 @@ function profileChart(id, labels, buckets) {
     y1: { display: own, position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'OwO members' } },
   };
   const v = (b, k) => b[k] ? b[k].v : null;
-  // Day-of-week chart: busiest and quietest hour of that day under the values.
+  // Under the values: busiest/quietest hour of that day (day-of-week chart) or day for that hour (hour chart).
+  const what = id === 'dowChart' ? 'hour' : 'day';
   opts.plugins.tooltip.callbacks.footer = items => {
     const b = buckets[items[0].dataIndex];
     if (!b || !b.busiest) return '';
-    return ['Busiest hour: ' + hourLabel(b.busiest.hour) + ' (avg ' + b.busiest.avg.toFixed(1) + ')',
-            'Quietest hour: ' + hourLabel(b.quietest.hour) + ' (avg ' + b.quietest.avg.toFixed(1) + ')'];
+    return ['Busiest ' + what + ': ' + b.busiest.name + ' (avg ' + b.busiest.avg.toFixed(1) + ')',
+            'Quietest ' + what + ': ' + b.quietest.name + ' (avg ' + b.quietest.avg.toFixed(1) + ')'];
   };
   opts.plugins.tooltip.footerFont = { weight: 'normal' };
   draw(id, {
@@ -691,7 +700,7 @@ function setupThemePicker() {
 }
 
 // OwO stats switch: hides/shows everything about the OwO guild and keeps the address in step
-// (?owo=0 while off), so a copied link opens the page the same way.
+// (?owo=1 / ?owo=0), so a copied link opens the page the same way.
 function setupOwoToggle() {
   const el = document.getElementById('owoToggle');
   el.checked = OWO;
@@ -701,7 +710,7 @@ function setupOwoToggle() {
     document.documentElement.classList.toggle('no-owo', !OWO);
     try {
       const u = new URL(location.href);
-      if (OWO) u.searchParams.delete('owo'); else u.searchParams.set('owo', '0');
+      u.searchParams.set('owo', OWO ? '1' : '0');
       history.replaceState(null, '', u);
     } catch (e) { /* address not updated */ }
     if (raw && !raw.empty) render(buildView(raw, chosenTz()));
