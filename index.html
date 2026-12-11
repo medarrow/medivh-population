@@ -34,13 +34,13 @@
 <style>
   :root {
     color-scheme: light;
-    --bg: #f5f7fa; --card: #ffffff; --text: #1f2d3d; --muted: #6b7785; --line: #e3e8ef;
+    --bg: #f5f7fa; --card: #ffffff; --text: #1f2d3d; --muted: #6b7785; --line: #e3e8ef; --sep: #b7c2cf;
     --accent: #2b5b99; --bar: #dbe7f5; --p: #4a86c5; --p-low: #9fc0e4; --p-high: #1f3864;
     --g: #e69138; --cur: #fff4cc; --stripe: #f8fafc; --restart: #c0392b;
   }
   :root[data-theme="dark"] {
     color-scheme: dark;
-    --bg: #12161c; --card: #1b2129; --text: #e6ebf1; --muted: #8b96a3; --line: #2a323d;
+    --bg: #12161c; --card: #1b2129; --text: #e6ebf1; --muted: #8b96a3; --line: #2a323d; --sep: #4a5563;
     --accent: #7fb0ea; --bar: #24405f; --p: #6ea3dc; --p-low: #3d6d9e; --p-high: #b9d4f2;
     --g: #f0a457; --cur: #3d3520; --stripe: #1f262f; --restart: #e57368;
   }
@@ -70,6 +70,9 @@
   th { font-size: 11px; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--line);
        position: sticky; top: 0; background: var(--card); }
   th.grp { color: var(--accent); border-bottom: 2px solid var(--accent); text-align: center; }
+  th.grp.owo { color: var(--g); border-bottom-color: var(--g); }
+  /* Divider between the Players and OwO guild column groups */
+  th.gs, td.gs { border-left: 2px solid var(--sep); padding-left: 14px; }
   td.l, th.l { text-align: left; }
   tbody tr:nth-child(even) td { background: var(--stripe); }
   tbody tr.cur td { background: var(--cur); }
@@ -499,17 +502,17 @@ function bucketTable(id, head, items, showDate) {
     const state = on ? (s.dir === 1 ? 'ascending' : 'descending') : 'none';
     const nextName = !on ? 'ascending' : s.dir === 1 ? 'descending' : 'default order';
     const tip = (c.title ? c.title + '. ' : '') + 'Click to sort ' + nextName;
-    return `<th class="sort${n === 0 ? ' l' : ''}${on ? ' on' : ''}" data-col="${n}" tabindex="0" aria-sort="${state}" title="${esc(tip)}">` +
+    return `<th class="sort${n === 0 ? ' l' : ''}${n === 5 ? ' gs' : ''}${on ? ' on' : ''}" data-col="${n}" tabindex="0" aria-sort="${state}" title="${esc(tip)}">` +
       `${esc(n === 0 ? head : c.label)}<span class="arrow">${on ? (s.dir === 1 ? '▲' : '▼') : ''}</span></th>`;
   }).join('');
-  let h = `<thead><tr><th class="l"></th><th class="grp" colspan="4">Players</th><th class="grp" colspan="3">OwO guild</th></tr>
+  let h = `<thead><tr><th class="l"></th><th class="grp" colspan="4">Players</th><th class="grp owo gs" colspan="3">OwO guild</th></tr>
     <tr>${ths}</tr></thead><tbody>`;
   for (const i of sortItems(items, s)) {
     const b = i.b;
     const w = b.avgP == null ? 0 : (b.avgP / max * 100).toFixed(1);
     h += `<tr class="${i.cur ? 'cur' : ''}"><td class="l">${esc(i.label)}</td>
       <td class="bar" style="--w:${w}%"><b>${num(b.avgP, 1)}</b></td>${hl(b.lowP, showDate)}${hl(b.highP, showDate)}${tp(b.truePeak, showDate)}
-      <td>${num(b.avgG, 1)}</td>${hl(b.lowG, showDate)}${hl(b.highG, showDate)}</tr>`;
+      <td class="gs">${num(b.avgG, 1)}</td>${hl(b.lowG, showDate)}${hl(b.highG, showDate)}</tr>`;
   }
   document.getElementById(id).innerHTML = h + '</tbody>';
 }
