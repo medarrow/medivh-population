@@ -105,6 +105,43 @@
   .toggle input { vertical-align: middle; margin: 0 4px 0 0; accent-color: var(--g); }
   .tzpick input { vertical-align: middle; margin: 0 4px 0 0; accent-color: var(--g); }
   .no-owo .owo-only { display: none !important; }
+  /* Tabs */
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 0 0 14px; }
+  .tabs button { font: inherit; font-weight: 600; color: var(--muted); background: none; border: 0;
+                 border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 6px 12px; cursor: pointer; }
+  .tabs button:hover { color: var(--text); }
+  .tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+  .tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  /* Calendar: cell colour runs from card colour to the players blue by the day's average */
+  .cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+  .calh { font-size: 11px; color: var(--muted); font-weight: 600; text-align: center; padding: 2px 0; }
+  .calc { position: relative; min-height: 88px; border-radius: 8px; border: 1px solid var(--line); padding: 4px 6px;
+          font: inherit; text-align: left; color: var(--text); display: flex; flex-direction: column; min-width: 0;
+          background: color-mix(in srgb, var(--p) var(--heat, 0%), var(--card)); }
+  button.calc { cursor: pointer; }
+  button.calc:hover { border-color: var(--accent); }
+  button.calc:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .calc.sel { outline: 2px solid var(--text); outline-offset: 1px; }
+  .calc.empty { border: 0; background: none; }
+  .calc.none { color: var(--muted); background: none; border-style: dashed; }
+  .calc .cd { font-size: 12px; font-weight: 600; }
+  .calc.latest .cd::after { content: ' · so far'; font-weight: 400; opacity: .75; }
+  .calc .ca { font-size: 20px; font-weight: 700; line-height: 1.15; margin-top: 2px; }
+  .calc .cs { font-size: 11px; line-height: 1.25; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .calc .cr { position: absolute; top: 3px; right: 6px; font-size: 12px; font-weight: 700; color: var(--restart); }
+  .calnav button { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line);
+                   border-radius: 6px; padding: 1px 10px; cursor: pointer; }
+  .calnav button:disabled { opacity: .35; cursor: default; }
+  .calkey { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); margin-top: 8px; }
+  .calkey i { display: inline-block; width: 18px; height: 10px; border-radius: 2px; border: 1px solid var(--line);
+              background: color-mix(in srgb, var(--p) var(--heat), var(--card)); }
+  .dstats { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-bottom: 10px; }
+  .dstats .tile .v { font-size: 20px; }
+  @media (max-width: 640px) {
+    .calc { min-height: 52px; padding: 3px 4px; }
+    .calc .ca { font-size: 15px; }
+    .calc .cs, .calc.latest .cd::after { display: none; }
+  }
   @media (max-width: 640px) { .tile .v { font-size: 22px; } }
 </style>
 </head>
@@ -122,6 +159,32 @@
   </header>
   <div class="sub" id="sub"></div>
 
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" id="tab-dash" data-view="dash" aria-selected="true">Dashboard</button>
+    <button type="button" role="tab" id="tab-cal" data-view="cal" aria-selected="false">Calendar</button>
+  </nav>
+
+  <div id="view-cal" hidden>
+    <section class="grid">
+      <div class="card">
+        <div class="cardhead">
+          <h2 id="calTitle">Calendar</h2>
+          <span class="calnav"><button type="button" id="calPrev" aria-label="Previous month">‹</button>
+            <button type="button" id="calNext" aria-label="Next month">›</button></span>
+        </div>
+        <div class="cal" id="cal"></div>
+        <div class="calkey"><span>Average players:</span><span id="calLo"></span><i style="--heat:8%"></i><i style="--heat:26%"></i><i style="--heat:45%"></i><i style="--heat:63%"></i><span id="calHi"></span>
+          <span style="margin-left:auto"><b style="color:var(--restart)">↻</b> server restart · click a day for details</span></div>
+      </div>
+      <div class="card">
+        <div class="cardhead"><h2 id="calDayTitle">Day</h2><span class="toggle" id="calDayNote" style="cursor:default"></span></div>
+        <div class="tiles dstats" id="calDayStats"></div>
+        <div class="chartbox"><canvas id="calDayChart"></canvas></div>
+      </div>
+    </section>
+  </div>
+
+  <div id="view-dash">
   <section class="tiles" id="tiles"></section>
 
   <section class="grid">
@@ -164,12 +227,14 @@
       <div class="scroll daily"><table id="daily"></table></div>
     </div>
   </section>
+  </div>
 
   <footer style="margin-top:14px"><span id="tzfoot"></span> Refreshes every 5 minutes. <span id="status"></span></footer>
 </div>
 
 <script>
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const MONTHS_LONG = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const DAYS = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
 const DAYS_SHORT = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 const charts = {};
@@ -336,7 +401,7 @@ function buildView(d, tz) {
   if (!decoded || decoded.src !== d) decoded = { src: d, rows: decode(d) };
   const rows = decoded.rows;
   rows.forEach(r => { r.t = wallMs(r.u, tz); });             // naive ms in the chosen zone
-  const hourB = [], dowB = [], dayB = {};
+  const hourB = [], dowB = [], dayB = {}, dayHour = {}, dayRestarts = {};
   for (let h = 0; h < 24; h++) hourB.push(newBucket());
   for (let w = 0; w < 7; w++) dowB.push(newBucket());
   // Average players for each hour of each weekday, for the busiest/quietest hour of every day.
@@ -347,8 +412,16 @@ function buildView(d, tz) {
     addToBucket(dowB[(dt.getUTCDay() + 6) % 7], r);
     if (r.ok) { const c = dowHour[(dt.getUTCDay() + 6) % 7][dt.getUTCHours()]; c.n++; c.sp += r.p; }
     const k = iso(r.t).slice(0, 10);
-    if (!dayB[k]) dayB[k] = newBucket();
+    if (!dayB[k]) {
+      dayB[k] = newBucket();
+      dayHour[k] = Array.from({ length: 24 }, () => ({ n: 0, sp: 0, sg: 0, hi: null }));
+      dayRestarts[k] = 0;
+    }
     addToBucket(dayB[k], r);
+    const c = dayHour[k][dt.getUTCHours()];
+    if (r.ok) { c.n++; c.sp += r.p; c.sg += r.g; }
+    if (c.hi === null || r.p > c.hi) c.hi = r.p;            // highs count every reading
+    if (r.restart) dayRestarts[k]++;
   });
   const L = rows[rows.length - 1];
   const series = rows.filter(r => r.u >= L.u - SERIES_DAYS * DAY_MS);
@@ -370,7 +443,11 @@ function buildView(d, tz) {
     // For each weekday, the hour with the most / fewest players on that day.
     weekdays: dowB.map((b, w) => Object.assign({ weekday: w },
       busyQuiet(dowHour[w], hourLabel), finishBucket(b))),
-    days: Object.keys(dayB).sort().reverse().map(k => Object.assign({ date: k }, finishBucket(dayB[k]))),
+    // Per day: busiest/quietest hour of that day, restarts, and hour-by-hour averages for the calendar.
+    days: Object.keys(dayB).sort().reverse().map(k => Object.assign({
+      date: k, restarts: dayRestarts[k],
+      hourly: dayHour[k].map(c => ({ avgP: c.n ? c.sp / c.n : null, avgG: c.n ? c.sg / c.n : null, highP: c.hi })),
+    }, busyQuiet(dayHour[k], hourLabel), finishBucket(dayB[k]))),
     series: {
       t: series.map(r => r.t), p: series.map(r => r.p), g: series.map(r => r.g),
       // Restart moments (reading minus uptime) inside the window, from readings where uptime went backwards.
@@ -454,11 +531,14 @@ function render(d) {
     sub: h.busiest ? 'busiest ' + h.busiest.name.slice(0, 3) + ' · quietest ' + h.quietest.name.slice(0, 3) : '', cur: h.hour === nowD.getUTCHours(), b: h })), true);
   bucketTable('dow', 'Day', d.weekdays.map(w => ({ label: DAYS[w.weekday], key: w.weekday,
     sub: w.busiest ? 'busiest ' + w.busiest.name + ' · quietest ' + w.quietest.name : '', cur: w.weekday === wd(nowD), b: w })), true);
-  bucketTable('daily', 'Date', d.days.map(x => ({ label: DAYS_SHORT[wd(asDate(x.date + 'T00:00'))] + ' ' + dm(x.date + 'T00:00'), key: x.date, cur: false, b: x })), false);
+  bucketTable('daily', 'Date', d.days.map(x => ({ label: DAYS_SHORT[wd(asDate(x.date + 'T00:00'))] + ' ' + dm(x.date + 'T00:00'), key: x.date,
+    sub: x.busiest ? 'busiest ' + x.busiest.name + ' · quietest ' + x.quietest.name : '', cur: false, b: x })), false);
 
   seriesChart(d.series);
   profileChart('hourChart', d.hours.map(h => hourLabel(h.hour)), d.hours);
   profileChart('dowChart', DAYS_SHORT, d.weekdays);
+  lastView = d;
+  if (currentView === 'cal') renderCalendar(d);
 }
 
 function hl(x, showDate) {
@@ -717,8 +797,128 @@ function setupOwoToggle() {
   });
 }
 
+// ---------- views (tabs) ----------
+// #calendar in the address opens the Calendar tab, so it can be linked to directly.
+let currentView = 'dash';
+let lastView = null;          // last buildView result, for drawing the calendar on demand
+function showView(v) {
+  currentView = v === 'cal' ? 'cal' : 'dash';
+  document.getElementById('view-dash').hidden = currentView !== 'dash';
+  document.getElementById('view-cal').hidden = currentView !== 'cal';
+  document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.view === currentView)));
+  try {
+    const u = new URL(location.href);
+    u.hash = currentView === 'cal' ? 'calendar' : '';
+    history.replaceState(null, '', u.hash ? u : u.href.replace(/#$/, ''));
+  } catch (e) { /* address not updated */ }
+  if (currentView === 'cal' && lastView && !lastView.empty) renderCalendar(lastView);
+}
+document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
+window.addEventListener('hashchange', () => showView(location.hash === '#calendar' ? 'cal' : 'dash'));
+
+// ---------- calendar ----------
+let calMonth = null;          // 'YYYY-MM' being shown
+let calSel = null;            // 'YYYY-MM-DD' selected
+function renderCalendar(d) {
+  const byDate = {};
+  d.days.forEach(x => { byDate[x.date] = x; });
+  const keys = Object.keys(byDate).sort();
+  if (!keys.length) return;
+  const firstM = keys[0].slice(0, 7), lastM = keys[keys.length - 1].slice(0, 7);
+  const latest = keys[keys.length - 1];
+  if (!calMonth || calMonth < firstM || calMonth > lastM) calMonth = lastM;
+  if (!calSel || !byDate[calSel]) calSel = latest;
+
+  // Colour scale over all days' averages, so months compare with each other.
+  const avgs = d.days.map(x => x.avgP).filter(v => v != null);
+  const lo = Math.min(...avgs), hi = Math.max(...avgs);
+  const heat = v => v == null ? 0 : Math.round(8 + 55 * (hi > lo ? (v - lo) / (hi - lo) : 0.5));
+  document.getElementById('calLo').textContent = num(lo);
+  document.getElementById('calHi').textContent = num(hi);
+
+  const [y, m] = calMonth.split('-').map(Number);
+  const startW = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7;
+  const nDays = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  let html = DAYS_SHORT.map(n => `<div class="calh">${n}</div>`).join('');
+  for (let i = 0; i < startW; i++) html += '<div class="calc empty"></div>';
+  for (let day = 1; day <= nDays; day++) {
+    const key = y + '-' + pad(m) + '-' + pad(day);
+    const x = byDate[key];
+    if (!x) { html += `<div class="calc none"><span class="cd">${day}</span></div>`; continue; }
+    const cls = 'calc' + (key === calSel ? ' sel' : '') + (key === latest ? ' latest' : '');
+    const tip = DAYS[wd(asDate(key + 'T00:00'))] + ' ' + dm(key + 'T00:00') + ': average ' + num(x.avgP, 1) + ' players';
+    html += `<button type="button" class="${cls}" data-date="${key}" style="--heat:${heat(x.avgP)}%" title="${esc(tip)}"` +
+      ` aria-pressed="${key === calSel}"><span class="cd">${day}</span>` +
+      (x.restarts ? `<span class="cr" title="${x.restarts} server restart${x.restarts > 1 ? 's' : ''}">↻${x.restarts > 1 ? x.restarts : ''}</span>` : '') +
+      `<span class="ca">${num(x.avgP)}</span>` +
+      `<span class="cs">high ${x.highP ? x.highP.v : '–'}</span>` +
+      (x.busiest ? `<span class="cs">busiest ${esc(x.busiest.name)}</span>` : '') +
+      (OWO ? `<span class="cs">OwO ${num(x.avgG, 1)}</span>` : '') + '</button>';
+  }
+  document.getElementById('cal').innerHTML = html;
+  document.getElementById('calTitle').textContent = MONTHS_LONG[m - 1] + ' ' + y;
+  document.getElementById('calPrev').disabled = calMonth <= firstM;
+  document.getElementById('calNext').disabled = calMonth >= lastM;
+  renderCalDay(byDate[calSel], calSel === latest);
+}
+function shiftMonth(step) {
+  let [y, m] = calMonth.split('-').map(Number);
+  m += step; if (m < 1) { m = 12; y--; } if (m > 12) { m = 1; y++; }
+  calMonth = y + '-' + pad(m);
+  if (lastView) renderCalendar(lastView);
+}
+document.getElementById('calPrev').addEventListener('click', () => shiftMonth(-1));
+document.getElementById('calNext').addEventListener('click', () => shiftMonth(1));
+document.getElementById('cal').addEventListener('click', e => {
+  const b = e.target.closest('button[data-date]');
+  if (!b) return;
+  calSel = b.dataset.date;
+  renderCalendar(lastView);
+  const again = document.querySelector(`#cal button[data-date="${calSel}"]`);
+  if (again) again.focus();
+});
+
+// Selected day: key numbers and an hour-by-hour chart.
+function renderCalDay(x, isLatest) {
+  const date = x.date + 'T00:00';
+  document.getElementById('calDayTitle').textContent = DAYS[wd(asDate(date))] + ' ' + dm(date) + ' ' + asDate(date).getUTCFullYear();
+  document.getElementById('calDayNote').textContent = (isLatest ? 'so far · ' : '') + x.readings + ' readings';
+  const at = p => p ? t12(p.t) : '';
+  const stats = [
+    ['Average players', num(x.avgP, 1), ''],
+    ['Lowest', x.lowP ? x.lowP.v : '–', at(x.lowP)],
+    ['Highest', x.highP ? x.highP.v : '–', at(x.highP)],
+    ['True peak', x.truePeak ? x.truePeak.v : '–', x.truePeak ? (x.truePeak.by ? 'by ' : '') + t12(x.truePeak.t) : ''],
+    ['Busiest hour', x.busiest ? x.busiest.name : '–', x.busiest ? 'avg ' + num(x.busiest.avg, 1) : ''],
+    ['Quietest hour', x.quietest ? x.quietest.name : '–', x.quietest ? 'avg ' + num(x.quietest.avg, 1) : ''],
+    ['Server restarts', x.restarts, ''],
+  ];
+  if (OWO) stats.push(['Average OwO members', num(x.avgG, 1), ''], ['Most OwO members', x.highG ? x.highG.v : '–', at(x.highG)]);
+  document.getElementById('calDayStats').innerHTML = stats.map(t =>
+    `<div class="tile"><div class="k">${esc(t[0])}</div><div class="v">${esc(t[1])}</div><div class="s">${esc(t[2])}</div></div>`).join('');
+  dayChart(x);
+}
+function dayChart(x) {
+  redraws.calDayChart = () => dayChart(x);
+  const opts = baseOptions();
+  opts.scales = {
+    y: { beginAtZero: true, title: { display: true, text: 'Players' } },
+    y1: { display: OWO, position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'OwO members' } },
+  };
+  const hrs = x.hourly;
+  draw('calDayChart', {
+    data: { labels: hrs.map((_, h) => hourLabel(h)), datasets: [
+      { type: 'bar', label: 'Avg players', data: hrs.map(c => c.avgP), backgroundColor: css('--p'), order: 3 },
+      { type: 'line', label: 'Highest', data: hrs.map(c => c.highP), borderColor: css('--p-high'), borderDash: [5, 4], pointRadius: 0, order: 1 },
+      { type: 'line', label: 'Avg OwO members', data: hrs.map(c => c.avgG), borderColor: css('--g'), pointRadius: 0, yAxisID: 'y1', order: 2 },
+    ].filter(ds => OWO || ds.label !== 'Avg OwO members') },
+    options: opts,
+  });
+}
+
 setupThemePicker();
 setupOwoToggle();
+if (location.hash === '#calendar') showView('cal');
 load();
 setInterval(load, 5 * 60 * 1000);
 </script>
