@@ -132,6 +132,11 @@
   .calc .cg { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 8px; }
   .calc .cg .cw { grid-column: 1 / -1; }
   @container (min-width: 150px) { .calc .cg { grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; } }
+  /* "average" label after the big number: full word when roomy, "avg" when not, none when narrow */
+  .calc .cal-avg { font-size: 11px; font-weight: 400; opacity: .75; display: none; }
+  @container (min-width: 80px) { .calc .cal-short { display: inline; } }
+  @container (min-width: 120px) { .calc .cal-short { display: none; } .calc .cal-long { display: inline; } }
+  .calc .cs.chl { font-size: 11.5px; font-weight: 600; opacity: .95; }
   .calc .cr { position: absolute; top: 3px; right: 6px; font-size: 12px; font-weight: 700; color: var(--restart); }
   .calnav button { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line);
                    border-radius: 6px; padding: 1px 10px; cursor: pointer; }
@@ -854,10 +859,10 @@ function renderCalendar(d) {
     html += `<button type="button" class="${cls}" data-date="${key}" style="--heat:${heat(x.avgP)}%" title="${esc(tip)}"` +
       ` aria-pressed="${key === calSel}"><span class="cd">${day}</span>` +
       (x.restarts ? `<span class="cr" title="${x.restarts} server restart${x.restarts > 1 ? 's' : ''}">↻${x.restarts > 1 ? x.restarts : ''}</span>` : '') +
-      `<span class="ca">${num(x.avgP)}</span>` +
+      `<span class="ca">${num(x.avgP)}<span class="cal-avg cal-long"> average</span><span class="cal-avg cal-short"> avg</span></span>` +
       // Highs on the left, lows on the right when the cell is wide enough; otherwise one column.
-      `<span class="cg"><span class="cs">high ${x.highP ? x.highP.v : '–'}</span>` +
-      `<span class="cs">low ${x.lowP ? x.lowP.v : '–'}</span>` +
+      `<span class="cg"><span class="cs chl">high ${x.highP ? x.highP.v : '–'}</span>` +
+      `<span class="cs chl">low ${x.lowP ? x.lowP.v : '–'}</span>` +
       (x.busiest ? `<span class="cs">busiest ${esc(x.busiest.name)}</span>` +
                    `<span class="cs">quietest ${esc(x.quietest.name)}</span>` : '') +
       (OWO ? `<span class="cs cw">OwO ${num(x.avgG, 1)}</span>` : '') + '</span></button>';
