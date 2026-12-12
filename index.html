@@ -128,6 +128,10 @@
   .calc.latest .cd::after { content: ' · so far'; font-weight: 400; opacity: .75; }
   .calc .ca { font-size: 20px; font-weight: 700; line-height: 1.15; margin-top: 2px; }
   .calc .cs { font-size: 11px; line-height: 1.25; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .calc { container-type: inline-size; }
+  .calc .cg { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 8px; }
+  .calc .cg .cw { grid-column: 1 / -1; }
+  @container (min-width: 150px) { .calc .cg { grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; } }
   .calc .cr { position: absolute; top: 3px; right: 6px; font-size: 12px; font-weight: 700; color: var(--restart); }
   .calnav button { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line);
                    border-radius: 6px; padding: 1px 10px; cursor: pointer; }
@@ -851,9 +855,12 @@ function renderCalendar(d) {
       ` aria-pressed="${key === calSel}"><span class="cd">${day}</span>` +
       (x.restarts ? `<span class="cr" title="${x.restarts} server restart${x.restarts > 1 ? 's' : ''}">↻${x.restarts > 1 ? x.restarts : ''}</span>` : '') +
       `<span class="ca">${num(x.avgP)}</span>` +
-      `<span class="cs">high ${x.highP ? x.highP.v : '–'}</span>` +
-      (x.busiest ? `<span class="cs">busiest ${esc(x.busiest.name)}</span>` : '') +
-      (OWO ? `<span class="cs">OwO ${num(x.avgG, 1)}</span>` : '') + '</button>';
+      // Highs on the left, lows on the right when the cell is wide enough; otherwise one column.
+      `<span class="cg"><span class="cs">high ${x.highP ? x.highP.v : '–'}</span>` +
+      `<span class="cs">low ${x.lowP ? x.lowP.v : '–'}</span>` +
+      (x.busiest ? `<span class="cs">busiest ${esc(x.busiest.name)}</span>` +
+                   `<span class="cs">quietest ${esc(x.quietest.name)}</span>` : '') +
+      (OWO ? `<span class="cs cw">OwO ${num(x.avgG, 1)}</span>` : '') + '</span></button>';
   }
   document.getElementById('cal').innerHTML = html;
   document.getElementById('calTitle').textContent = MONTHS_LONG[m - 1] + ' ' + y;
