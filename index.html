@@ -184,6 +184,7 @@
 
   <div id="view-trends" hidden>
     <section class="tiles" id="trTiles"></section>
+    <p class="note" id="trData" style="margin:-6px 0 14px"></p>
     <section class="grid">
       <div class="card wide">
         <div class="cardhead"><h2>Daily average, trend and projection</h2><span class="toggle" id="trDailyNote" style="cursor:default"></span></div>
@@ -518,7 +519,41 @@ function buildView(d, tz) {
 
 // ---------- trends ----------
 // Everything here is worked out from the readings alone, so with only a few weeks of data it is a rough guide.
-const Z80 = 1.2816;            // +/- this many standard deviations covers about 8 in 10 cases
+const Z80 = 1.2816;
+
+// ---------- data milestones ----------
+// Features that need a minimum amount of data. Each switches itself on once there is enough,
+// so no new release is needed when a milestone is reached. "days" counts full days usable for trends
+// (not today, not part-days, not days the events tab marks "leave out").
+// To gate a new feature: add it here, then check gate(T.data, 'id').on where it is drawn.
+const GATES = [
+  { id: 'trend',        days: 7,  what: 'trend line and direction' },
+  { id: 'projection',   days: 14, what: '14-day projection' },
+  { id: 'projection28', days: 56, what: '28-day projection (replaces the 14-day one)' },
+];
+function gate(A, id) {
+  const g = GATES.find(x => x.id === id);
+  return Object.assign({}, g, { on: A.fullDays >= g.days, left: Math.max(0, g.days - A.fullDays) });
+}
+// How much data there is: full days, whole weeks, whole calendar months, and the fewest days seen
+// for any one weekday (so how many samples each weekday+hour cell has, roughly).
+function dataAmount(v, pts) {
+  const perWeekday = [0, 0, 0, 0, 0, 0, 0];
+  v.days.forEach(x => { if (x.avgP != null) perWeekday[wd(asDate(x.date + 'T00:00'))]++; });
+  let months = 0;
+  if (pts.length) {
+    const first = pts[0].date, last = pts[pts.length - 1].date;
+    let [y, m] = first.split('-').map(Number);
+    if (+first.slice(8) !== 1) { m++; if (m > 12) { m = 1; y++; } }       // first whole month
+    for (;;) {
+      const lastDay = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+      if (lastDay > last) break;
+      months++; m++; if (m > 12) { m = 1; y++; }
+    }
+  }
+  return { fullDays: pts.length, weeks: Math.floor(pts.length / 7), months, minPerWeekday: Math.min(...perWeekday),
+           lastDate: pts.length ? pts[pts.length - 1].date : null };
+}            // +/- this many standard deviations covers about 8 in 10 cases
 function buildTrends(v, rows, dowHour, L) {
   const T = {};
   // Full days only: not today (still going), and not days with far fewer readings than usual
@@ -551,8 +586,9 @@ function buildTrends(v, rows, dowHour, L) {
     p.roll = win.length >= 5 ? win.reduce((s, q) => s + q.y, 0) / win.length : null;
   });
 
+  T.data = dataAmount(v, pts);
   // Straight-line trend (least squares) through the daily averages.
-  if (pts.length >= 7) {
+  if (gate(T.data, 'trend').on) {
     const n = pts.length;
     const mx = pts.reduce((s, p) => s + p.x, 0) / n, my = pts.reduce((s, p) => s + p.y, 0) / n;
     let sxx = 0, sxy = 0;
@@ -568,7 +604,8 @@ function buildTrends(v, rows, dowHour, L) {
       // Only call it growing/declining when the slope is clearly bigger than its own uncertainty.
       verdict: Math.abs(b) > 2 * seB ? (b > 0 ? 'Growing' : 'Declining') : 'Steady',
     };
-    T.canProject = n >= 14;
+    T.canProject = gate(T.data, 'projection').on;
+    T.horizon = gate(T.data, 'projection28').on ? 28 : 14;
   }
 
   // Average daily high: last 7 full days vs the 7 before.
@@ -1012,10 +1049,10 @@ function renderTrends(d) {
     tile('Average daily high, last 7 days', T.highRecent == null ? '–' : num(T.highRecent), vs7(T.highRecent, T.highPrev, 1)),
     tile('Direction', T.fit ? T.fit.verdict : '–', T.fit
       ? esc((T.fit.perWeek >= 0 ? '+' : '−') + Math.abs(T.fit.perWeek).toFixed(1) + ' players a week on the trend line' + (T.fit.verdict === 'Steady' ? ', within normal ups and downs' : ''))
-      : 'needs 7 full days'),
+      : 'appears after ' + gate(T.data, 'trend').days + ' full days'),
   ];
   if (T.canProject) {
-    const x = T.lastX + 14, c = T.fit.at(x), bd = T.fit.band(x);
+    const x = T.lastX + T.horizon, c = T.fit.at(x), bd = T.fit.band(x);
     tiles.push(tile('Projected daily average', num(c), esc('around ' + dayName(T.dateAt(x)) + ', likely ' + num(Math.max(0, c - bd)) + '–' + num(c + bd))));
   }
   if (OWO && ov7 && ov7.share != null) {
@@ -1023,13 +1060,22 @@ function renderTrends(d) {
       vs7(ov7.share * 100, ovPrev && ovPrev.share != null ? ovPrev.share * 100 : null, 1, ' pts')));
   }
   document.getElementById('trTiles').innerHTML = tiles.join('');
+  // Data so far, what is switched on, and what switches on next (and roughly when).
+  const A = T.data, gs = GATES.map(g => gate(A, g.id));
+  const on = gs.filter(g => g.on && !(g.id === 'projection' && gate(A, 'projection28').on)), next = gs.filter(g => !g.on);
+  const when = g => A.lastDate ? ' (around ' + dm(iso(Date.parse(A.lastDate) + g.left * DAY_MS).slice(0, 10) + 'T00:00') + ')' : '';
+  document.getElementById('trData').textContent = 'Data so far: ' + A.fullDays + ' full days' +
+    (A.weeks ? ' (' + A.weeks + ' week' + (A.weeks > 1 ? 's' : '') + (A.months ? ', ' + A.months + ' whole month' + (A.months > 1 ? 's' : '') : '') + ')' : '') +
+    (A.minPerWeekday ? ', at least ' + A.minPerWeekday + ' of every weekday. ' : ', not every weekday seen yet. ') +
+    (on.length ? 'Switched on: ' + on.map(g => g.what).join(', ') + '. ' : '') +
+    (next.length ? 'Coming: ' + next.map(g => g.what + ' after ' + g.days + ' full days, ' + g.left + ' to go' + when(g)).join('; ') + '.' : '');
 
   document.getElementById('trDailyNote').textContent = T.fullDays + ' full days' + (T.firstDate ? ' since ' + dm(T.firstDate + 'T00:00') : '');
   document.getElementById('trDailyHow').textContent =
     'Each bar is one full day’s average; today and part-days (like the day tracking began) are left out. ' +
     'The 7-day line is the average of the last 7 days. The trend is a straight line through all full days' +
-    (T.canProject ? '; the projection carries it on for 14 days, and the shaded band is where a day’s average would likely land (about 8 days in 10) if things carry on as they have.'
-                  : '. A projection appears once there are 14 full days.') +
+    (T.canProject ? '; the projection carries it on for ' + T.horizon + ' days, and the shaded band is where a day’s average would likely land (about 8 days in 10) if things carry on as they have.'
+                  : '. A projection appears once there are ' + gate(T.data, 'projection').days + ' full days.') +
     ' With ' + T.fullDays + ' days of data, treat it as a rough guide.' +
     (T.leftOut.length ? ' Shaded purple days are events from the sheet’s events tab; ' + T.leftOut.length + ' marked “leave out” ' +
       (T.leftOut.length === 1 ? 'is' : 'are') + ' shown as faded bars and not used for the trend.' : '');
@@ -1085,7 +1131,7 @@ function eventBands(ranges) {
 
 function trDailyChart(T) {
   redraws.trDailyChart = () => trDailyChart(T);
-  const end = T.lastDayX + (T.canProject ? 14 : 0);
+  const end = T.lastDayX + (T.canProject ? T.horizon : 0);
   const outX = {};
   T.leftOut.forEach(o => { outX[o.x] = o; });
   const xs = Array.from({ length: end + 1 }, (_, x) => x);
