@@ -556,44 +556,76 @@ function dataAmount(v, pts) {
   return { fullDays: pts.length, weeks: Math.floor(pts.length / 7), months, minPerWeekday: Math.min(...perWeekday),
            lastDate: pts.length ? pts[pts.length - 1].date : null };
 }            // +/- this many standard deviations covers about 8 in 10 cases
+// Forecast settings. halfLife: days after which a reading counts half as much in the usual
+// weekday+hour pattern (Infinity = all readings count the same). biasDays: correct the forecast by
+// its average error over this many recent tested days (0 = off). Chosen with the scorecard (plan M2):
+// on 15 Dec 2026 (14 tested days) weighting recent weeks did not help yet, the bias correction did
+// (bias -3.0 -> +0.3, 80% error 15.1 -> 14.6). Re-run lastView.trends.compare() in the console to re-check.
+const FORECAST = { halfLife: Infinity, biasDays: 14 };
+
+// Usual players per weekday+hour, with older readings counting less (halfLife in days).
+// cells[w][h] = { n: readings, w: total weight, sp: weighted sum }, hourAll[h] likewise for the hour of day.
+function patternCells() {
+  return { cells: Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => ({ n: 0, w: 0, sp: 0 }))),
+           hourAll: Array.from({ length: 24 }, () => ({ n: 0, w: 0, sp: 0 })) };
+}
+function patternTyp(P) {
+  return (w, h) => {
+    const c = P.cells[w][h];
+    if (c.n >= 3) return c.sp / c.w;
+    const a = P.hourAll[h];
+    return a.n ? a.sp / a.w : null;
+  };
+}
+function patternAdd(P, r, wt) {
+  const d = new Date(r.t), w = wd(d), h = d.getUTCHours();
+  [P.cells[w][h], P.hourAll[h]].forEach(c => { c.n++; c.w += wt; c.sp += wt * r.p; });
+}
+const ageWeight = (ageMs, halfLife) => halfLife === Infinity ? 1 : Math.pow(0.5, ageMs / (halfLife * DAY_MS));
+
 // Forecast scorecard: replay the 24-hour forecast for each past full day using only the readings
 // from before that day (the same method as the live forecast), and compare it with what happened,
 // hour by hour. okDay(k) = day k is a full day usable for trends; outDays = days left out by events.
 const BACKTEST_MIN_PRIOR = 7;          // full days to learn from before the first tested day
-function backtest(rows, v, okDay, outDays) {
-  const cells = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => ({ n: 0, sp: 0 })));
-  const hourAll = Array.from({ length: 24 }, () => ({ n: 0, sp: 0 }));
-  const typ = (w, h) => {
-    const c = cells[w][h];
-    if (c.n >= 3) return c.sp / c.n;
-    return hourAll[h].n ? hourAll[h].sp / hourAll[h].n : null;
-  };
+function backtest(rows, v, okDay, outDays, opt) {
+  opt = Object.assign({}, FORECAST, opt);
+  const P = patternCells(), typ = patternTyp(P);
   const byDay = new Map();
   rows.forEach(r => { const k = iso(r.t).slice(0, 10); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(r); });
   const hourly = {};
   v.days.forEach(x => { hourly[x.date] = x.hourly; });
   const errs = [], tested = [];
-  let prior = 0, recent = [];
+  let prior = 0, recent = [], prevStart = null;
   [...byDay.keys()].sort().forEach(k => {
     const start = Date.parse(k);
+    // Age everything learnt so far by the time since the previous day started.
+    if (prevStart !== null && opt.halfLife !== Infinity) {
+      const f = ageWeight(start - prevStart, opt.halfLife);
+      [...P.cells.flat(), ...P.hourAll].forEach(c => { c.w *= f; c.sp *= f; });
+    }
+    prevStart = start;
     recent = recent.filter(r => r.t >= start - 7 * DAY_MS);
     if (okDay(k) && prior >= BACKTEST_MIN_PRIOR && hourly[k]) {
       let sp = 0, se = 0;
       recent.forEach(r => { const e = typ(r.w, r.h); if (e != null) { sp += r.p; se += e; } });
       const ratio = se ? sp / se : 1, w = wd(new Date(start)), dayErr = [];
+      // Bias correction: average error over the last biasDays tested days.
+      const back = opt.biasDays ? tested.slice(-opt.biasDays) : [];
+      const corr = back.length ? back.reduce((a, t) => a + t.bias, 0) / back.length : 0;
+      const dayErrs = [];
       hourly[k].forEach((c, h) => {
         const e = typ(w, h);
         if (c.avgP == null || e == null) return;
-        const err = c.avgP - e * ratio;           // + = more players than forecast
-        errs.push(err); dayErr.push(Math.abs(err));
+        const err = c.avgP - (e * ratio + corr);          // + = more players than forecast
+        errs.push(err); dayErr.push(Math.abs(err)); dayErrs.push(err);
       });
-      if (dayErr.length) tested.push({ date: k, mae: dayErr.reduce((a, b) => a + b, 0) / dayErr.length });
+      if (dayErr.length) tested.push({ date: k, mae: dayErr.reduce((a, b) => a + b, 0) / dayErr.length,
+        bias: dayErrs.reduce((a, b) => a + b, 0) / dayErrs.length + corr });   // error before correction
     }
     byDay.get(k).forEach(r => {
       if (!r.ok) return;
-      const d = new Date(r.t), w = wd(d), h = d.getUTCHours();
-      cells[w][h].n++; cells[w][h].sp += r.p; hourAll[h].n++; hourAll[h].sp += r.p;
-      if (!outDays.has(k)) recent.push({ t: r.t, p: r.p, w, h });
+      patternAdd(P, r, ageWeight(start - r.t, opt.halfLife));
+      if (!outDays.has(k)) { const d = new Date(r.t); recent.push({ t: r.t, p: r.p, w: wd(d), h: d.getUTCHours() }); }
     });
     if (okDay(k)) prior++;
   });
@@ -601,6 +633,7 @@ function backtest(rows, v, okDay, outDays) {
   const abs = errs.map(Math.abs).sort((a, b) => a - b);
   const q = p => abs[Math.min(abs.length - 1, Math.floor(p * abs.length))];
   return { hours: errs.length, days: tested.length, p80: q(0.8), median: q(0.5),
+           mae: abs.reduce((a, b) => a + b, 0) / abs.length,
            bias: errs.reduce((a, b) => a + b, 0) / errs.length, from: tested[0].date, to: tested[tested.length - 1].date, perDay: tested };
 }
 
@@ -667,7 +700,9 @@ function buildTrends(v, rows, dowHour, L) {
   T.highPrev = highs(T.lastX - 14, T.lastX - 7);
 
   // Next 24 hours: the usual count for each weekday + hour, scaled by how the last 7 days compare with the usual.
-  const typical = (w, h) => { const c = dowHour[w][h]; return c.n >= 3 ? c.sp / c.n : v.hours[h].avgP; };
+  const P = patternCells();
+  rows.forEach(r => { if (r.ok) patternAdd(P, r, ageWeight(L.t - r.t, FORECAST.halfLife)); });
+  const typical = patternTyp(P);
   let sp = 0, se = 0;
   rows.forEach(r => {
     if (!r.ok || r.u < L.u - 7 * DAY_MS || outDays.has(iso(r.t).slice(0, 10))) return;
@@ -685,6 +720,13 @@ function buildTrends(v, rows, dowHour, L) {
   // Track record; once there is enough of it, the band is the forecast's real 80% error instead of the spread estimate.
   const fullSet = new Set(full.map(x => x.date));
   T.score = backtest(rows, v, k => fullSet.has(k), outDays);
+  const back = FORECAST.biasDays && T.score ? T.score.perDay.slice(-FORECAST.biasDays) : [];
+  T.biasFix = back.length ? back.reduce((a, t) => a + t.bias, 0) / back.length : 0;
+  // Settings tried with the scorecard, for comparison (see plan M2). Cheap enough with weeks of data.
+  T.compare = () => [Infinity, 56, 28, 21, 14, 7].flatMap(halfLife => [0, 7, 14].map(biasDays => {
+    const r = backtest(rows, v, k => fullSet.has(k), outDays, { halfLife, biasDays });
+    return r && { halfLife, biasDays, p80: +r.p80.toFixed(2), median: +r.median.toFixed(2), mae: +r.mae.toFixed(2), bias: +r.bias.toFixed(2), days: r.days };
+  }));
   T.scoreOn = gate(T.data, 'scorecard').on && !!T.score;
   const halfBand = T.scoreOn ? T.score.p80 : Z80 * sd;
   T.ratio = ratio;
@@ -695,7 +737,7 @@ function buildTrends(v, rows, dowHour, L) {
   T.slots = [];
   for (let i = 0; i <= Lh + 24; i++) {
     const t = midnight + i * 3600000, d = new Date(t), w = wd(d), h = d.getUTCHours();
-    const e = typical(w, h), f = e == null ? null : e * ratio;
+    const e = typical(w, h), f = e == null ? null : e * ratio + T.biasFix;
     T.slots.push({ t, w, h, f, lo: f == null ? null : Math.max(0, f - halfBand), hi: f == null ? null : f + halfBand,
                    actual: i <= Lh ? today[i].avgP : null });
   }
@@ -1153,7 +1195,8 @@ function renderTrends(d) {
   document.getElementById('trFcHow').textContent =
     'Forecast: the usual number of players for that weekday and hour, scaled by how busy the last 7 days have been compared with the whole history (leaving out event days marked “leave out”). ' +
     (T.scoreOn
-      ? 'The shaded band is the forecast’s own track record: replaying it for each past day using only what was known before that day, 8 in 10 hourly averages landed inside it. '
+      ? 'It is then corrected by its own average error over the last ' + FORECAST.biasDays + ' tested days (currently ' + (T.biasFix >= 0 ? '+' : '−') + Math.abs(T.biasFix).toFixed(1) + ' players). ' +
+        'The shaded band is the forecast’s own track record: replaying it for each past day using only what was known before that day, 8 in 10 hourly averages landed inside it. '
       : 'The shaded band is where about 8 in 10 readings land. ') +
     'Bars are today’s actual hourly averages so far.';
   trForecastChart(T);
