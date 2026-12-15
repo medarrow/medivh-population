@@ -530,6 +530,8 @@ const GATES = [
   { id: 'trend',        days: 7,  what: 'trend line and direction' },
   { id: 'projection',   days: 14, what: '14-day projection' },
   { id: 'projection28', days: 56, what: '28-day projection (replaces the 14-day one)' },
+  // 7 days to learn from + 7 days to test on.
+  { id: 'scorecard',    days: 14, what: 'forecast track record (and a band from its real errors)' },
 ];
 function gate(A, id) {
   const g = GATES.find(x => x.id === id);
@@ -554,6 +556,54 @@ function dataAmount(v, pts) {
   return { fullDays: pts.length, weeks: Math.floor(pts.length / 7), months, minPerWeekday: Math.min(...perWeekday),
            lastDate: pts.length ? pts[pts.length - 1].date : null };
 }            // +/- this many standard deviations covers about 8 in 10 cases
+// Forecast scorecard: replay the 24-hour forecast for each past full day using only the readings
+// from before that day (the same method as the live forecast), and compare it with what happened,
+// hour by hour. okDay(k) = day k is a full day usable for trends; outDays = days left out by events.
+const BACKTEST_MIN_PRIOR = 7;          // full days to learn from before the first tested day
+function backtest(rows, v, okDay, outDays) {
+  const cells = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => ({ n: 0, sp: 0 })));
+  const hourAll = Array.from({ length: 24 }, () => ({ n: 0, sp: 0 }));
+  const typ = (w, h) => {
+    const c = cells[w][h];
+    if (c.n >= 3) return c.sp / c.n;
+    return hourAll[h].n ? hourAll[h].sp / hourAll[h].n : null;
+  };
+  const byDay = new Map();
+  rows.forEach(r => { const k = iso(r.t).slice(0, 10); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(r); });
+  const hourly = {};
+  v.days.forEach(x => { hourly[x.date] = x.hourly; });
+  const errs = [], tested = [];
+  let prior = 0, recent = [];
+  [...byDay.keys()].sort().forEach(k => {
+    const start = Date.parse(k);
+    recent = recent.filter(r => r.t >= start - 7 * DAY_MS);
+    if (okDay(k) && prior >= BACKTEST_MIN_PRIOR && hourly[k]) {
+      let sp = 0, se = 0;
+      recent.forEach(r => { const e = typ(r.w, r.h); if (e != null) { sp += r.p; se += e; } });
+      const ratio = se ? sp / se : 1, w = wd(new Date(start)), dayErr = [];
+      hourly[k].forEach((c, h) => {
+        const e = typ(w, h);
+        if (c.avgP == null || e == null) return;
+        const err = c.avgP - e * ratio;           // + = more players than forecast
+        errs.push(err); dayErr.push(Math.abs(err));
+      });
+      if (dayErr.length) tested.push({ date: k, mae: dayErr.reduce((a, b) => a + b, 0) / dayErr.length });
+    }
+    byDay.get(k).forEach(r => {
+      if (!r.ok) return;
+      const d = new Date(r.t), w = wd(d), h = d.getUTCHours();
+      cells[w][h].n++; cells[w][h].sp += r.p; hourAll[h].n++; hourAll[h].sp += r.p;
+      if (!outDays.has(k)) recent.push({ t: r.t, p: r.p, w, h });
+    });
+    if (okDay(k)) prior++;
+  });
+  if (!errs.length) return null;
+  const abs = errs.map(Math.abs).sort((a, b) => a - b);
+  const q = p => abs[Math.min(abs.length - 1, Math.floor(p * abs.length))];
+  return { hours: errs.length, days: tested.length, p80: q(0.8), median: q(0.5),
+           bias: errs.reduce((a, b) => a + b, 0) / errs.length, from: tested[0].date, to: tested[tested.length - 1].date, perDay: tested };
+}
+
 function buildTrends(v, rows, dowHour, L) {
   const T = {};
   // Full days only: not today (still going), and not days with far fewer readings than usual
@@ -632,6 +682,11 @@ function buildTrends(v, rows, dowHour, L) {
     if (e != null) { ss += (r.p - e * ratio) ** 2; nn++; }
   });
   const sd = nn > 1 ? Math.sqrt(ss / (nn - 1)) : 0;
+  // Track record; once there is enough of it, the band is the forecast's real 80% error instead of the spread estimate.
+  const fullSet = new Set(full.map(x => x.date));
+  T.score = backtest(rows, v, k => fullSet.has(k), outDays);
+  T.scoreOn = gate(T.data, 'scorecard').on && !!T.score;
+  const halfBand = T.scoreOn ? T.score.p80 : Z80 * sd;
   T.ratio = ratio;
   const Ld = new Date(L.t), Lh = Ld.getUTCHours();
   const midnight = Date.parse(latestKey);
@@ -641,7 +696,7 @@ function buildTrends(v, rows, dowHour, L) {
   for (let i = 0; i <= Lh + 24; i++) {
     const t = midnight + i * 3600000, d = new Date(t), w = wd(d), h = d.getUTCHours();
     const e = typical(w, h), f = e == null ? null : e * ratio;
-    T.slots.push({ t, w, h, f, lo: f == null ? null : Math.max(0, f - Z80 * sd), hi: f == null ? null : f + Z80 * sd,
+    T.slots.push({ t, w, h, f, lo: f == null ? null : Math.max(0, f - halfBand), hi: f == null ? null : f + halfBand,
                    actual: i <= Lh ? today[i].avgP : null });
   }
   const ahead = T.slots.slice(Lh + 1).filter(s => s.f != null);
@@ -1088,12 +1143,19 @@ function renderTrends(d) {
     `<b>Right now: ${n.p} players</b>${esc(vs)}${typ ? ` a typical ${DAYS[n.w]} at ${hourLabel(n.h)} (${num(typ)})` : ''}.` +
     (T.nextBusy ? `<br>Likely busiest in the next 24 hours: <b>${DAYS_SHORT[T.nextBusy.w]} ${hourLabel(T.nextBusy.h)}</b> (~${num(T.nextBusy.f)}),` +
                   ` quietest <b>${DAYS_SHORT[T.nextQuiet.w]} ${hourLabel(T.nextQuiet.h)}</b> (~${num(T.nextQuiet.f)}).` : '') +
-    (T.aheadEvents.length ? `<br><span class="evtag">${esc(T.aheadEvents.map(e => e.label).join(', '))}</span> falls in this window; the forecast doesn’t allow for it.` : '');
+    (T.aheadEvents.length ? `<br><span class="evtag">${esc(T.aheadEvents.map(e => e.label).join(', '))}</span> falls in this window; the forecast doesn’t allow for it.` : '') +
+    (T.scoreOn
+      ? `<br><b>Track record:</b> over ${T.score.days} past days, the forecast was within <b>±${num(T.score.p80)} players</b> of the actual hourly average 8 times in 10` +
+        ` (typically off by ${num(T.score.median)}` + (Math.abs(T.score.bias) >= 1 ? `; it has run about ${num(Math.abs(T.score.bias))} ${T.score.bias > 0 ? 'low' : 'high'} on average` : '') + ').'
+      : `<br><span class="flat">Track record: ${esc(gate(T.data, 'scorecard').left)} more full days needed.</span>`);
   const rp = (T.ratio - 1) * 100;
   document.getElementById('trFcNote').textContent = 'last 7 days: ' + (Math.abs(rp) < 1 ? 'usual level' : Math.abs(rp).toFixed(0) + '% ' + (rp > 0 ? 'above' : 'below') + ' usual');
   document.getElementById('trFcHow').textContent =
     'Forecast: the usual number of players for that weekday and hour, scaled by how busy the last 7 days have been compared with the whole history (leaving out event days marked “leave out”). ' +
-    'The shaded band is where about 8 in 10 readings land. Bars are today’s actual hourly averages so far.';
+    (T.scoreOn
+      ? 'The shaded band is the forecast’s own track record: replaying it for each past day using only what was known before that day, 8 in 10 hourly averages landed inside it. '
+      : 'The shaded band is where about 8 in 10 readings land. ') +
+    'Bars are today’s actual hourly averages so far.';
   trForecastChart(T);
   weekTable(d.weeks, d.latest.trackingSince);
 }
