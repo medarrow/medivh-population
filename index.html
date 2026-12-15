@@ -112,6 +112,22 @@
   .tabs button:hover { color: var(--text); }
   .tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
   .tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  /* Weekday x hour heatmap: same colouring as the calendar */
+  .heat { display: grid; grid-template-columns: 34px repeat(24, minmax(0, 1fr)); gap: 2px; font-size: 11px; }
+  .heat .hh { text-align: center; color: var(--muted); font-size: 10px; white-space: nowrap; overflow: hidden; }
+  .heat .hd { color: var(--muted); font-weight: 600; align-self: center; }
+  .heat .hc { height: 28px; border-radius: 4px; border: 1px solid var(--line); padding: 0; cursor: pointer;
+              font: inherit; font-size: 11px; color: var(--text); font-variant-numeric: tabular-nums;
+              background: color-mix(in srgb, var(--p) var(--heat, 0%), var(--card)); container-type: inline-size; }
+  .heat .hc span { display: none; }
+  @container (min-width: 22px) { .heat .hc span { display: inline; } }
+  .heat .hc.few { opacity: .5; }
+  .heat .hc.now { outline: 2px solid var(--text); outline-offset: 0; }
+  .heat .hc.on, .heat .hc:hover { border-color: var(--accent); }
+  .heat .hc:focus-visible { outline: 2px solid var(--accent); }
+  .minisel { font: inherit; color: var(--text); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 0 4px; }
+  @media (max-width: 640px) { .heat { grid-template-columns: 26px repeat(24, minmax(0, 1fr)); gap: 1px; } .heat .hc { height: 22px; border-radius: 2px; }
+                              .heat .hh.x { visibility: hidden; } }
   /* Trends */
   .up { color: var(--up); } .down { color: var(--down); } .flat { color: var(--muted); }
   .note { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
@@ -239,6 +255,16 @@
         </label>
       </div>
       <div class="chartbox tall"><canvas id="seriesChart"></canvas></div>
+    </div>
+    <div class="card wide">
+      <div class="cardhead">
+        <h2>When is Medivh busy?</h2>
+        <label class="toggle owo-only" style="cursor:default">Show <select id="heatMode" class="minisel">
+          <option value="p">Players</option><option value="g">OwO members</option></select></label>
+      </div>
+      <div id="heat" class="heat"></div>
+      <div class="calkey"><span id="heatKeyLabel">Average players:</span><span id="heatLo"></span><i style="--heat:6%"></i><i style="--heat:30%"></i><i style="--heat:55%"></i><i style="--heat:80%"></i><span id="heatHi"></span>
+        <span style="margin-left:auto" id="heatInfo">Hover or tap a square for details.</span></div>
     </div>
     <div class="card">
       <h2>Overview</h2>
@@ -448,13 +474,17 @@ function buildView(d, tz) {
   for (let h = 0; h < 24; h++) hourB.push(newBucket());
   for (let w = 0; w < 7; w++) dowB.push(newBucket());
   // Average players for each hour of each weekday, for the busiest/quietest hour of every day.
-  const dowHour = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => ({ n: 0, sp: 0 })));
+  const dowHour = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => ({ n: 0, sp: 0, sg: 0, days: 0, last: null })));
   rows.forEach(r => {
     const dt = new Date(r.t);
     addToBucket(hourB[dt.getUTCHours()], r);
     addToBucket(dowB[(dt.getUTCDay() + 6) % 7], r);
-    if (r.ok) { const c = dowHour[(dt.getUTCDay() + 6) % 7][dt.getUTCHours()]; c.n++; c.sp += r.p; }
     const k = iso(r.t).slice(0, 10);
+    if (r.ok) {
+      const c = dowHour[(dt.getUTCDay() + 6) % 7][dt.getUTCHours()];
+      c.n++; c.sp += r.p; c.sg += r.g;
+      if (c.last !== k) { c.days++; c.last = k; }          // how many different days fed this cell
+    }
     if (!dayB[k]) {
       dayB[k] = newBucket();
       dayHour[k] = Array.from({ length: 24 }, () => ({ n: 0, sp: 0, sg: 0, hi: null }));
@@ -500,6 +530,8 @@ function buildView(d, tz) {
       hourly: dayHour[k].map(c => ({ avgP: c.n ? c.sp / c.n : null, avgG: c.n ? c.sg / c.n : null, highP: c.hi })),
     }, busyQuiet(dayHour[k], hourLabel), finishBucket(dayB[k]))),
     events,
+    // Weekday x hour averages for the heatmap: [weekday][hour] = { p, g, days, n }.
+    heat: dowHour.map(row => row.map(c => ({ p: c.n ? c.sp / c.n : null, g: c.n ? c.sg / c.n : null, days: c.days, n: c.n }))),
     series: {
       events,
       t: series.map(r => r.t), p: series.map(r => r.p), g: series.map(r => r.g),
@@ -532,6 +564,8 @@ const GATES = [
   { id: 'projection28', days: 56, what: '28-day projection (replaces the 14-day one)' },
   // 7 days to learn from + 7 days to test on.
   { id: 'scorecard',    days: 14, what: 'forecast track record (and a band from its real errors)' },
+  // Two of every weekday before the weekday x hour grid means much.
+  { id: 'heatmap',      days: 14, what: 'weekday × hour heatmap (Dashboard)' },
 ];
 function gate(A, id) {
   const g = GATES.find(x => x.id === id);
@@ -829,6 +863,7 @@ function render(d) {
     sub: x.events.map(e => e.label + ' · ').join('') + (x.busiest ? 'busiest ' + x.busiest.name + ' · quietest ' + x.quietest.name : ''), cur: false, b: x })), false);
 
   seriesChart(d.series);
+  heatmap(d);
   profileChart('hourChart', d.hours.map(h => hourLabel(h.hour)), d.hours);
   profileChart('dowChart', DAYS_SHORT, d.weekdays);
   lastView = d;
@@ -1116,6 +1151,51 @@ function renderCurrent() {
 }
 document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
 window.addEventListener('hashchange', () => showView(viewFromHash()));
+
+// ---------- weekday x hour heatmap ----------
+let heatMode = 'p';
+function heatmap(d) {
+  const mode = OWO ? heatMode : 'p';
+  const el = document.getElementById('heat');
+  const g = gate(d.trends.data, 'heatmap');
+  document.getElementById('heatKeyLabel').textContent = mode === 'g' ? 'Average OwO members:' : 'Average players:';
+  const vals = d.heat.flat().map(c => c[mode]).filter(v => v != null);
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  const heat = v => v == null ? 0 : Math.round(6 + 74 * (hi > lo ? (v - lo) / (hi - lo) : 0.5));
+  document.getElementById('heatLo').textContent = vals.length ? num(lo, mode === 'g' ? 1 : 0) : '';
+  document.getElementById('heatHi').textContent = vals.length ? num(hi, mode === 'g' ? 1 : 0) : '';
+  const nowD = asDate(d.latest.t), nowW = wd(nowD), nowH = nowD.getUTCHours();
+  const short = h => (h % 12 || 12) + (h < 12 ? 'a' : 'p');
+  let html = '<div></div>' + Array.from({ length: 24 }, (_, h) => `<div class="hh${h % 3 ? ' x' : ''}">${short(h)}</div>`).join('');
+  d.heat.forEach((row, w) => {
+    html += `<div class="hd">${DAYS_SHORT[w]}</div>`;
+    row.forEach((c, h) => {
+      const v = c[mode];
+      const cls = 'hc' + (c.days < 2 ? ' few' : '') + (w === nowW && h === nowH ? ' now' : '');
+      html += `<button type="button" class="${cls}" data-w="${w}" data-h="${h}" style="--heat:${heat(v)}%" aria-label="${esc(heatText(d, w, h, mode))}">` +
+              `<span>${v == null ? '' : num(v)}</span></button>`;
+    });
+  });
+  el.innerHTML = html;
+  if (!g.on) document.getElementById('heatInfo').textContent =
+    'Early days: a clearer picture after ' + g.days + ' full days (' + g.left + ' to go). Faded squares come from a single day.';
+}
+function heatText(d, w, h, mode) {
+  const c = d.heat[w][h];
+  const what = mode === 'g' ? 'OwO members' : 'players';
+  if (c[mode] == null) return DAYS[w] + ' ' + hourLabel(h) + ': no readings yet';
+  return DAYS[w] + ' ' + hourLabel(h) + ': ' + num(c[mode], 1) + ' ' + what + ' on average, from ' +
+    c.days + ' ' + DAYS[w] + (c.days === 1 ? '' : 's') + ' (' + c.n + ' readings)';
+}
+function heatShow(e) {
+  const b = e.target.closest && e.target.closest('#heat .hc');
+  if (!b || !lastView) return;
+  document.querySelectorAll('#heat .hc.on').forEach(x => x.classList.remove('on'));
+  b.classList.add('on');
+  document.getElementById('heatInfo').textContent = heatText(lastView, +b.dataset.w, +b.dataset.h, OWO ? heatMode : 'p');
+}
+['mouseover', 'focusin', 'click'].forEach(t => document.getElementById('heat').addEventListener(t, heatShow));
+document.getElementById('heatMode').addEventListener('change', e => { heatMode = e.target.value; if (lastView) heatmap(lastView); });
 
 // ---------- trends tab ----------
 function alpha(hex, a) {
