@@ -47,13 +47,13 @@
     color-scheme: light;
     --bg: #f5f7fa; --card: #ffffff; --text: #1f2d3d; --muted: #6b7785; --line: #e3e8ef; --sep: #b7c2cf;
     --accent: #2b5b99; --bar: #dbe7f5; --p: #4a86c5; --p-low: #9fc0e4; --p-high: #1f3864;
-    --g: #e69138; --cur: #fff4cc; --stripe: #f8fafc; --restart: #c0392b; --up: #2e7d4f; --down: #c0392b;
+    --g: #e69138; --cur: #fff4cc; --stripe: #f8fafc; --restart: #c0392b; --up: #2e7d4f; --down: #c0392b; --ev: #7b4fb0;
   }
   :root[data-theme="dark"] {
     color-scheme: dark;
     --bg: #12161c; --card: #1b2129; --text: #e6ebf1; --muted: #8b96a3; --line: #2a323d; --sep: #4a5563;
     --accent: #7fb0ea; --bar: #24405f; --p: #6ea3dc; --p-low: #3d6d9e; --p-high: #b9d4f2;
-    --g: #f0a457; --cur: #3d3520; --stripe: #1f262f; --restart: #e57368; --up: #6cc58f; --down: #e57368;
+    --g: #f0a457; --cur: #3d3520; --stripe: #1f262f; --restart: #e57368; --up: #6cc58f; --down: #e57368; --ev: #b892e6;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
@@ -135,6 +135,10 @@
   .calc { container-type: inline-size; }
   .calc .cg { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 8px; }
   .calc .cg .cw { grid-column: 1 / -1; }
+  /* Event days (from the events tab): a coloured bar on top of the cell and the event's name */
+  .calc.ev { box-shadow: inset 0 3px 0 var(--ev); }
+  .calc .ce { color: var(--ev); font-weight: 600; opacity: 1; }
+  .evtag { color: var(--ev); font-weight: 600; }
   @container (min-width: 150px) { .calc .cg { grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; } }
   /* "average" label after the big number: full word when roomy, "avg" when not, none when narrow */
   .calc .cal-avg { font-size: 11px; font-weight: 400; opacity: .75; display: none; }
@@ -467,6 +471,9 @@ function buildView(d, tz) {
     weekDays[wk].add(k);
   });
   const L = rows[rows.length - 1];
+  // Events from the sheet's events tab (calendar days, applied in the chosen time zone).
+  const events = (d.events || []).filter(e => e && e.s && e.label);
+  const evOn = k => events.filter(e => k >= e.s && k <= e.e);
   const series = rows.filter(r => r.u >= L.u - SERIES_DAYS * DAY_MS);
   const view = {
     tz, skipMinutes: d.skipMinutes, readings: rows.length,
@@ -488,10 +495,12 @@ function buildView(d, tz) {
       busyQuiet(dowHour[w], hourLabel), finishBucket(b))),
     // Per day: busiest/quietest hour of that day, restarts, and hour-by-hour averages for the calendar.
     days: Object.keys(dayB).sort().reverse().map(k => Object.assign({
-      date: k, restarts: dayRestarts[k],
+      date: k, restarts: dayRestarts[k], events: evOn(k),
       hourly: dayHour[k].map(c => ({ avgP: c.n ? c.sp / c.n : null, avgG: c.n ? c.sg / c.n : null, highP: c.hi })),
     }, busyQuiet(dayHour[k], hourLabel), finishBucket(dayB[k]))),
+    events,
     series: {
+      events,
       t: series.map(r => r.t), p: series.map(r => r.p), g: series.map(r => r.g),
       // Restart moments (reading minus uptime) inside the window, from readings where uptime went backwards.
       restarts: series.filter(r => r.restart).map(r => r.u - r.up * 1000)
@@ -500,6 +509,7 @@ function buildView(d, tz) {
     // Monday-to-Sunday weeks, newest first.
     weeks: Object.keys(weekB).sort().reverse().map(k => Object.assign({
       week: k, restarts: weekRestarts[k], dayCount: weekDays[k].size,
+      events: events.filter(e => e.s <= iso(Date.parse(k) + 6 * DAY_MS).slice(0, 10) && e.e >= k),
     }, finishBucket(weekB[k]))),
   };
   view.trends = buildTrends(view, rows, dowHour, L);
@@ -516,7 +526,12 @@ function buildTrends(v, rows, dowHour, L) {
   const latestKey = v.days[0].date;
   const counts = v.days.map(x => x.readings).sort((a, b) => a - b);
   const usual = counts[Math.floor(counts.length / 2)];
-  const full = v.days.filter(x => x.date !== latestKey && x.avgP != null && x.readings >= 0.6 * usual).reverse();
+  const finished = v.days.filter(x => x.date !== latestKey && x.avgP != null && x.readings >= 0.6 * usual).reverse();
+  // Days the events tab says to leave out (holidays etc.) are shown but not used for the trend.
+  const isOut = x => x.events.some(e => e.out);
+  const full = finished.filter(x => !isOut(x));
+  T.leftOut = finished.filter(isOut).map(x => ({ date: x.date, y: x.avgP, label: x.events.map(e => e.label).join(', ') }));
+  const outDays = new Set(v.days.filter(isOut).map(x => x.date));
   T.fullDays = full.length;
   T.firstDate = full.length ? full[0].date : null;
   const day0 = full.length ? Date.parse(full[0].date) : 0;
@@ -525,6 +540,10 @@ function buildTrends(v, rows, dowHour, L) {
   T.pts = pts;
   T.lastX = pts.length ? pts[pts.length - 1].x : 0;
   T.dateAt = x => iso(day0 + x * DAY_MS).slice(0, 10);
+  T.xOf = date => Math.round((Date.parse(date) - day0) / DAY_MS);
+  T.leftOut.forEach(o => { o.x = T.xOf(o.date); });
+  T.lastDayX = Math.max(T.lastX, ...T.leftOut.map(o => o.x));
+  T.events = v.events;
 
   // 7-day rolling average of full days (needs at least 5 of the 7 days).
   pts.forEach(p => {
@@ -564,14 +583,14 @@ function buildTrends(v, rows, dowHour, L) {
   const typical = (w, h) => { const c = dowHour[w][h]; return c.n >= 3 ? c.sp / c.n : v.hours[h].avgP; };
   let sp = 0, se = 0;
   rows.forEach(r => {
-    if (!r.ok || r.u < L.u - 7 * DAY_MS) return;
+    if (!r.ok || r.u < L.u - 7 * DAY_MS || outDays.has(iso(r.t).slice(0, 10))) return;
     const d = new Date(r.t), e = typical(wd(d), d.getUTCHours());
     if (e != null) { sp += r.p; se += e; }
   });
   const ratio = se ? sp / se : 1;
   let ss = 0, nn = 0;
   rows.forEach(r => {
-    if (!r.ok || r.u < L.u - 14 * DAY_MS) return;
+    if (!r.ok || r.u < L.u - 14 * DAY_MS || outDays.has(iso(r.t).slice(0, 10))) return;
     const d = new Date(r.t), e = typical(wd(d), d.getUTCHours());
     if (e != null) { ss += (r.p - e * ratio) ** 2; nn++; }
   });
@@ -591,6 +610,9 @@ function buildTrends(v, rows, dowHour, L) {
   const ahead = T.slots.slice(Lh + 1).filter(s => s.f != null);
   T.nextBusy = ahead.reduce((a, s) => !a || s.f > a.f ? s : a, null);
   T.nextQuiet = ahead.reduce((a, s) => !a || s.f < a.f ? s : a, null);
+  // Events that fall in the next 24 hours (the forecast does not allow for them).
+  const aheadDays = new Set(T.slots.slice(Lh + 1).map(s => iso(s.t).slice(0, 10)));
+  T.aheadEvents = v.events.filter(e => [...aheadDays].some(k => k >= e.s && k <= e.e));
   T.now = { p: L.p, w: wd(Ld), h: Lh, typical: typical(wd(Ld), Lh) };
   return T;
 }
@@ -670,7 +692,7 @@ function render(d) {
   bucketTable('dow', 'Day', d.weekdays.map(w => ({ label: DAYS[w.weekday], key: w.weekday,
     sub: w.busiest ? 'busiest ' + w.busiest.name + ' · quietest ' + w.quietest.name : '', cur: w.weekday === wd(nowD), b: w })), true);
   bucketTable('daily', 'Date', d.days.map(x => ({ label: DAYS_SHORT[wd(asDate(x.date + 'T00:00'))] + ' ' + dm(x.date + 'T00:00'), key: x.date,
-    sub: x.busiest ? 'busiest ' + x.busiest.name + ' · quietest ' + x.quietest.name : '', cur: false, b: x })), false);
+    sub: x.events.map(e => e.label + ' · ').join('') + (x.busiest ? 'busiest ' + x.busiest.name + ' · quietest ' + x.quietest.name : ''), cur: false, b: x })), false);
 
   seriesChart(d.series);
   profileChart('hourChart', d.hours.map(h => hourLabel(h.hour)), d.hours);
@@ -855,7 +877,7 @@ function seriesChart(s) {
   };
   draw('seriesChart', {
     type: 'line',
-    plugins: [restartLines],
+    plugins: [restartLines, eventBands((s.events || []).map(e => ({ x0: Date.parse(e.s), x1: Date.parse(e.e) + DAY_MS, label: e.label })))],
     data: { datasets: [
       // Lower "order" is drawn last, so the OwO line sits on top of the Players fill.
       { label: 'Players', data: s.t.map((t, i) => ({ x: t, y: s.p[i] })), borderColor: css('--p'), backgroundColor: css('--bar'), fill: true, borderWidth: 1.5, tension: 0.2, order: 2 },
@@ -1008,7 +1030,9 @@ function renderTrends(d) {
     'The 7-day line is the average of the last 7 days. The trend is a straight line through all full days' +
     (T.canProject ? '; the projection carries it on for 14 days, and the shaded band is where a day’s average would likely land (about 8 days in 10) if things carry on as they have.'
                   : '. A projection appears once there are 14 full days.') +
-    ' With ' + T.fullDays + ' days of data, treat it as a rough guide.';
+    ' With ' + T.fullDays + ' days of data, treat it as a rough guide.' +
+    (T.leftOut.length ? ' Shaded purple days are events from the sheet’s events tab; ' + T.leftOut.length + ' marked “leave out” ' +
+      (T.leftOut.length === 1 ? 'is' : 'are') + ' shown as faded bars and not used for the trend.' : '');
   trDailyChart(T);
 
   const n = T.now, typ = n.typical;
@@ -1017,19 +1041,53 @@ function renderTrends(d) {
   document.getElementById('trNow').innerHTML =
     `<b>Right now: ${n.p} players</b>${esc(vs)}${typ ? ` a typical ${DAYS[n.w]} at ${hourLabel(n.h)} (${num(typ)})` : ''}.` +
     (T.nextBusy ? `<br>Likely busiest in the next 24 hours: <b>${DAYS_SHORT[T.nextBusy.w]} ${hourLabel(T.nextBusy.h)}</b> (~${num(T.nextBusy.f)}),` +
-                  ` quietest <b>${DAYS_SHORT[T.nextQuiet.w]} ${hourLabel(T.nextQuiet.h)}</b> (~${num(T.nextQuiet.f)}).` : '');
+                  ` quietest <b>${DAYS_SHORT[T.nextQuiet.w]} ${hourLabel(T.nextQuiet.h)}</b> (~${num(T.nextQuiet.f)}).` : '') +
+    (T.aheadEvents.length ? `<br><span class="evtag">${esc(T.aheadEvents.map(e => e.label).join(', '))}</span> falls in this window; the forecast doesn’t allow for it.` : '');
   const rp = (T.ratio - 1) * 100;
   document.getElementById('trFcNote').textContent = 'last 7 days: ' + (Math.abs(rp) < 1 ? 'usual level' : Math.abs(rp).toFixed(0) + '% ' + (rp > 0 ? 'above' : 'below') + ' usual');
   document.getElementById('trFcHow').textContent =
-    'Forecast: the usual number of players for that weekday and hour, scaled by how busy the last 7 days have been compared with the whole history. ' +
+    'Forecast: the usual number of players for that weekday and hour, scaled by how busy the last 7 days have been compared with the whole history (leaving out event days marked “leave out”). ' +
     'The shaded band is where about 8 in 10 readings land. Bars are today’s actual hourly averages so far.';
   trForecastChart(T);
   weekTable(d.weeks, d.latest.trackingSince);
 }
 
+// Shaded spans for events (patches, holidays…) with the name along the bottom.
+// ranges: [{ x0, x1, label }] in the x scale's own values; anything off the chart is skipped.
+function eventBands(ranges) {
+  return {
+    id: 'eventBands',
+    beforeDatasetsDraw(chart) {
+      const { ctx, chartArea: a, scales: { x } } = chart;
+      ctx.save();
+      ctx.fillStyle = alpha(css('--ev'), 0.13);
+      ranges.forEach(r => {
+        const l = Math.max(a.left, x.getPixelForValue(r.x0)), rt = Math.min(a.right, x.getPixelForValue(r.x1));
+        if (rt > l) ctx.fillRect(l, a.top, rt - l, a.bottom - a.top);
+      });
+      ctx.restore();
+    },
+    afterDatasetsDraw(chart) {
+      const { ctx, chartArea: a, scales: { x } } = chart;
+      ctx.save();
+      ctx.font = '600 11px ' + Chart.defaults.font.family; ctx.textBaseline = 'bottom'; ctx.fillStyle = css('--ev');
+      ranges.forEach(r => {
+        const l = Math.max(a.left, x.getPixelForValue(r.x0)), rt = Math.min(a.right, x.getPixelForValue(r.x1));
+        if (rt - l < 8) return;
+        ctx.save(); ctx.beginPath(); ctx.rect(l, a.top, rt - l, a.bottom - a.top); ctx.clip();
+        ctx.fillText(r.label, l + 3, a.bottom - 3);
+        ctx.restore();
+      });
+      ctx.restore();
+    },
+  };
+}
+
 function trDailyChart(T) {
   redraws.trDailyChart = () => trDailyChart(T);
-  const end = T.lastX + (T.canProject ? 14 : 0);
+  const end = T.lastDayX + (T.canProject ? 14 : 0);
+  const outX = {};
+  T.leftOut.forEach(o => { outX[o.x] = o; });
   const xs = Array.from({ length: end + 1 }, (_, x) => x);
   const byX = {};
   T.pts.forEach(p => { byX[p.x] = p; });
@@ -1039,20 +1097,28 @@ function trDailyChart(T) {
   opts.scales = { y: { beginAtZero: true, title: { display: true, text: 'Players' } } };
   opts.plugins.legend.labels.filter = item => item.text !== '_lo';
   opts.plugins.tooltip.filter = item => item.dataset.label !== '_lo' && item.parsed.y != null;
-  opts.plugins.tooltip.callbacks.title = items => dayName(T.dateAt(xs[items[0].dataIndex]));
+  opts.plugins.tooltip.callbacks.title = items => {
+    const k = T.dateAt(xs[items[0].dataIndex]);
+    const ev = T.events.filter(e => k >= e.s && k <= e.e).map(e => e.label + (e.out ? ' (left out)' : ''));
+    return dayName(k) + (ev.length ? ' · ' + ev.join(', ') : '');
+  };
   opts.plugins.tooltip.callbacks.label = c => c.dataset.label === 'Likely range'
     ? 'Likely range: ' + num(c.chart.data.datasets[c.datasetIndex - 1].data[c.dataIndex]) + '–' + num(c.parsed.y)
     : c.dataset.label + ': ' + +c.parsed.y.toFixed(1);
   const pc = css('--p');
+  const bands = T.events.map(e => ({ x0: T.xOf(e.s) - 0.5, x1: T.xOf(e.e) + 0.5, label: e.label }));
   draw('trDailyChart', {
+    plugins: [eventBands(bands)],
     data: { labels: xs.map(x => dm(T.dateAt(x) + 'T00:00')), datasets: [
-      { type: 'bar', label: 'Daily average', data: xs.map(x => byX[x] ? byX[x].y : null), backgroundColor: alpha(pc, 0.6), order: 4 },
+      { type: 'bar', label: 'Daily average', data: xs.map(x => byX[x] ? byX[x].y : null), backgroundColor: alpha(pc, 0.6), order: 4, grouped: false },
+      { type: 'bar', label: 'Left out (event)', data: xs.map(x => outX[x] ? outX[x].y : null), backgroundColor: alpha(pc, 0.22),
+        borderColor: alpha(pc, 0.6), borderWidth: 1, order: 4, grouped: false },
       { type: 'line', label: '7-day average', data: xs.map(x => byX[x] ? byX[x].roll : null), borderColor: css('--p-high'), borderWidth: 2, pointRadius: 0, spanGaps: true, order: 1 },
       { type: 'line', label: 'Trend', data: f ? xs.map(x => f.at(x)) : [], borderColor: css('--text'), borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0, order: 2 },
       { type: 'line', label: '_lo', data: xs.map(x => future(x) ? Math.max(0, f.at(x) - f.band(x)) : null), borderWidth: 0, pointRadius: 0, order: 3 },
       { type: 'line', label: 'Likely range', data: xs.map(x => future(x) ? f.at(x) + f.band(x) : null), borderWidth: 0, pointRadius: 0,
         backgroundColor: alpha(pc, 0.18), fill: '-1', order: 3 },
-    ].filter(ds => T.canProject || (ds.label !== '_lo' && ds.label !== 'Likely range')) },
+    ].filter(ds => (T.canProject || (ds.label !== '_lo' && ds.label !== 'Likely range')) && (T.leftOut.length || ds.label !== 'Left out (event)')) },
     options: opts,
   });
 }
@@ -1116,9 +1182,9 @@ function weekTable(weeks, since) {
       : dm(w.week + 'T00:00') + '–' + sun.getUTCDate() + ' ' + MONTHS[sun.getUTCMonth()];
     // Tracking began after this week's Monday midnight: only part of it was recorded.
     const partStart = n === weeks.length - 1 && asDate(since) - mon > 3600000;
-    const sub = n === 0 ? 'so far · ' + w.dayCount + ' day' + (w.dayCount > 1 ? 's' : '')
+    const sub = [n === 0 ? 'so far · ' + w.dayCount + ' day' + (w.dayCount > 1 ? 's' : '')
       : partStart ? 'tracking began ' + DAYS_SHORT[wd(asDate(since))] + ' ' + t12(since)
-      : w.dayCount < 7 ? w.dayCount + ' days tracked' : '';
+      : w.dayCount < 7 ? w.dayCount + ' days tracked' : '', ...(w.events || []).map(e => e.label)].filter(Boolean).join(' · ');
     return Object.assign({}, w, { label, sub, prevAvg: prev ? prev.avgP : null,
       change: prev && w.avgP != null && prev.avgP != null ? w.avgP - prev.avgP : null });
   });
@@ -1154,9 +1220,11 @@ function renderCalendar(d) {
   d.days.forEach(x => { byDate[x.date] = x; });
   const keys = Object.keys(byDate).sort();
   if (!keys.length) return;
-  const firstM = keys[0].slice(0, 7), lastM = keys[keys.length - 1].slice(0, 7);
+  const firstM = keys[0].slice(0, 7);
+  // The last month with readings, or a later one that has an upcoming event.
+  const lastM = [keys[keys.length - 1], ...(d.events || []).map(e => e.e)].sort().pop().slice(0, 7);
   const latest = keys[keys.length - 1];
-  if (!calMonth || calMonth < firstM || calMonth > lastM) calMonth = lastM;
+  if (!calMonth || calMonth < firstM || calMonth > lastM) calMonth = latest.slice(0, 7);
   if (!calSel || !byDate[calSel]) calSel = latest;
 
   // Colour scale over all days' averages, so months compare with each other.
@@ -1174,8 +1242,13 @@ function renderCalendar(d) {
   for (let day = 1; day <= nDays; day++) {
     const key = y + '-' + pad(m) + '-' + pad(day);
     const x = byDate[key];
-    if (!x) { html += `<div class="calc none"><span class="cd">${day}</span></div>`; continue; }
-    const cls = 'calc' + (key === calSel ? ' sel' : '') + (key === latest ? ' latest' : '');
+    if (!x) {                                     // no readings (yet): still show upcoming events
+      const evs = (d.events || []).filter(e => key >= e.s && key <= e.e);
+      html += `<div class="calc none${evs.length ? ' ev' : ''}"><span class="cd">${day}</span>` +
+        evs.map(e => `<span class="cs ce">${esc(e.label)}</span>`).join('') + '</div>';
+      continue;
+    }
+    const cls = 'calc' + (key === calSel ? ' sel' : '') + (key === latest ? ' latest' : '') + (x.events.length ? ' ev' : '');
     const tip = DAYS[wd(asDate(key + 'T00:00'))] + ' ' + dm(key + 'T00:00') + ': average ' + num(x.avgP, 1) + ' players';
     html += `<button type="button" class="${cls}" data-date="${key}" style="--heat:${heat(x.avgP)}%" title="${esc(tip)}"` +
       ` aria-pressed="${key === calSel}"><span class="cd">${day}</span>` +
@@ -1186,7 +1259,8 @@ function renderCalendar(d) {
       `<span class="cs chl">low ${x.lowP ? x.lowP.v : '–'}</span>` +
       (x.busiest ? `<span class="cs">busiest ${esc(x.busiest.name)}</span>` +
                    `<span class="cs">quietest ${esc(x.quietest.name)}</span>` : '') +
-      (OWO ? `<span class="cs cw">OwO ${num(x.avgG, 1)}</span>` : '') + '</span></button>';
+      (OWO ? `<span class="cs cw">OwO ${num(x.avgG, 1)}</span>` : '') +
+      x.events.map(e => `<span class="cs cw ce">${esc(e.label)}</span>`).join('') + '</span></button>';
   }
   document.getElementById('cal').innerHTML = html;
   document.getElementById('calTitle').textContent = MONTHS_LONG[m - 1] + ' ' + y;
@@ -1215,7 +1289,8 @@ document.getElementById('cal').addEventListener('click', e => {
 function renderCalDay(x, isLatest) {
   const date = x.date + 'T00:00';
   document.getElementById('calDayTitle').textContent = DAYS[wd(asDate(date))] + ' ' + dm(date) + ' ' + asDate(date).getUTCFullYear();
-  document.getElementById('calDayNote').textContent = (isLatest ? 'so far · ' : '') + x.readings + ' readings';
+  document.getElementById('calDayNote').innerHTML = x.events.map(e => `<span class="evtag">${esc(e.label)}</span>` +
+    (e.out ? ' (left out of trends)' : '') + ' · ').join('') + esc((isLatest ? 'so far · ' : '') + x.readings + ' readings');
   const at = p => p ? t12(p.t) : '';
   const stats = [
     ['Average players', num(x.avgP, 1), ''],
