@@ -47,13 +47,13 @@
     color-scheme: light;
     --bg: #f5f7fa; --card: #ffffff; --text: #1f2d3d; --muted: #6b7785; --line: #e3e8ef; --sep: #b7c2cf;
     --accent: #2b5b99; --bar: #dbe7f5; --p: #4a86c5; --p-low: #9fc0e4; --p-high: #1f3864;
-    --g: #e69138; --cur: #fff4cc; --stripe: #f8fafc; --restart: #c0392b;
+    --g: #e69138; --cur: #fff4cc; --stripe: #f8fafc; --restart: #c0392b; --up: #2e7d4f; --down: #c0392b;
   }
   :root[data-theme="dark"] {
     color-scheme: dark;
     --bg: #12161c; --card: #1b2129; --text: #e6ebf1; --muted: #8b96a3; --line: #2a323d; --sep: #4a5563;
     --accent: #7fb0ea; --bar: #24405f; --p: #6ea3dc; --p-low: #3d6d9e; --p-high: #b9d4f2;
-    --g: #f0a457; --cur: #3d3520; --stripe: #1f262f; --restart: #e57368;
+    --g: #f0a457; --cur: #3d3520; --stripe: #1f262f; --restart: #e57368; --up: #6cc58f; --down: #e57368;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
@@ -112,6 +112,10 @@
   .tabs button:hover { color: var(--text); }
   .tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
   .tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  /* Trends */
+  .up { color: var(--up); } .down { color: var(--down); } .flat { color: var(--muted); }
+  .note { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
+  .trnow { margin: 0 0 8px; font-size: 13px; }
   /* Calendar: cell colour runs from card colour to the players blue by the day's average */
   .cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
   .calh { font-size: 11px; color: var(--muted); font-weight: 600; text-align: center; padding: 2px 0; }
@@ -171,7 +175,31 @@
   <nav class="tabs" role="tablist">
     <button type="button" role="tab" id="tab-dash" data-view="dash" aria-selected="true">Dashboard</button>
     <button type="button" role="tab" id="tab-cal" data-view="cal" aria-selected="false">Calendar</button>
+    <button type="button" role="tab" id="tab-trends" data-view="trends" aria-selected="false">Trends</button>
   </nav>
+
+  <div id="view-trends" hidden>
+    <section class="tiles" id="trTiles"></section>
+    <section class="grid">
+      <div class="card wide">
+        <div class="cardhead"><h2>Daily average, trend and projection</h2><span class="toggle" id="trDailyNote" style="cursor:default"></span></div>
+        <div class="chartbox tall"><canvas id="trDailyChart"></canvas></div>
+        <p class="note" id="trDailyHow"></p>
+      </div>
+      <div class="card">
+        <div class="cardhead"><h2>Next 24 hours</h2><span class="toggle" id="trFcNote" style="cursor:default"></span></div>
+        <p class="trnow" id="trNow"></p>
+        <div class="chartbox"><canvas id="trFcChart"></canvas></div>
+        <p class="note" id="trFcHow"></p>
+      </div>
+      <div class="card">
+        <h2>Week by week</h2>
+        <div class="scroll"><table id="weeks"></table></div>
+        <p class="note">Weeks run Monday to Sunday in the chosen time zone. <b>Change</b> compares each week’s average with the week before;
+          a week that isn’t over yet, or that tracking only covered part of, is marked.</p>
+      </div>
+    </section>
+  </div>
 
   <div id="view-cal" hidden>
     <section class="grid">
@@ -411,6 +439,7 @@ function buildView(d, tz) {
   const rows = decoded.rows;
   rows.forEach(r => { r.t = wallMs(r.u, tz); });             // naive ms in the chosen zone
   const hourB = [], dowB = [], dayB = {}, dayHour = {}, dayRestarts = {};
+  const weekB = {}, weekRestarts = {}, weekDays = {};        // keyed by the week's Monday, 'YYYY-MM-DD'
   for (let h = 0; h < 24; h++) hourB.push(newBucket());
   for (let w = 0; w < 7; w++) dowB.push(newBucket());
   // Average players for each hour of each weekday, for the busiest/quietest hour of every day.
@@ -431,10 +460,15 @@ function buildView(d, tz) {
     if (r.ok) { c.n++; c.sp += r.p; c.sg += r.g; }
     if (c.hi === null || r.p > c.hi) c.hi = r.p;            // highs count every reading
     if (r.restart) dayRestarts[k]++;
+    const wk = iso(r.t - wd(dt) * DAY_MS).slice(0, 10);
+    if (!weekB[wk]) { weekB[wk] = newBucket(); weekRestarts[wk] = 0; weekDays[wk] = new Set(); }
+    addToBucket(weekB[wk], r);
+    if (r.restart) weekRestarts[wk]++;
+    weekDays[wk].add(k);
   });
   const L = rows[rows.length - 1];
   const series = rows.filter(r => r.u >= L.u - SERIES_DAYS * DAY_MS);
-  return {
+  const view = {
     tz, skipMinutes: d.skipMinutes, readings: rows.length,
     latest: {
       t: iso(L.t), players: L.p, guildies: L.g, peakSinceRestart: L.mx, uptimeSeconds: L.up,
@@ -463,7 +497,102 @@ function buildView(d, tz) {
       restarts: series.filter(r => r.restart).map(r => r.u - r.up * 1000)
                       .filter(u => u >= series[0].u).map(u => wallMs(u, tz)),
     },
+    // Monday-to-Sunday weeks, newest first.
+    weeks: Object.keys(weekB).sort().reverse().map(k => Object.assign({
+      week: k, restarts: weekRestarts[k], dayCount: weekDays[k].size,
+    }, finishBucket(weekB[k]))),
   };
+  view.trends = buildTrends(view, rows, dowHour, L);
+  return view;
+}
+
+// ---------- trends ----------
+// Everything here is worked out from the readings alone, so with only a few weeks of data it is a rough guide.
+const Z80 = 1.2816;            // +/- this many standard deviations covers about 8 in 10 cases
+function buildTrends(v, rows, dowHour, L) {
+  const T = {};
+  // Full days only: not today (still going), and not days with far fewer readings than usual
+  // (the day tracking began, or a gap in the bot's logging).
+  const latestKey = v.days[0].date;
+  const counts = v.days.map(x => x.readings).sort((a, b) => a - b);
+  const usual = counts[Math.floor(counts.length / 2)];
+  const full = v.days.filter(x => x.date !== latestKey && x.avgP != null && x.readings >= 0.6 * usual).reverse();
+  T.fullDays = full.length;
+  T.firstDate = full.length ? full[0].date : null;
+  const day0 = full.length ? Date.parse(full[0].date) : 0;
+  const pts = full.map(x => ({ date: x.date, x: Math.round((Date.parse(x.date) - day0) / DAY_MS), y: x.avgP,
+                               high: x.highP ? x.highP.v : null }));
+  T.pts = pts;
+  T.lastX = pts.length ? pts[pts.length - 1].x : 0;
+  T.dateAt = x => iso(day0 + x * DAY_MS).slice(0, 10);
+
+  // 7-day rolling average of full days (needs at least 5 of the 7 days).
+  pts.forEach(p => {
+    const win = pts.filter(q => q.x > p.x - 7 && q.x <= p.x);
+    p.roll = win.length >= 5 ? win.reduce((s, q) => s + q.y, 0) / win.length : null;
+  });
+
+  // Straight-line trend (least squares) through the daily averages.
+  if (pts.length >= 7) {
+    const n = pts.length;
+    const mx = pts.reduce((s, p) => s + p.x, 0) / n, my = pts.reduce((s, p) => s + p.y, 0) / n;
+    let sxx = 0, sxy = 0;
+    pts.forEach(p => { sxx += (p.x - mx) ** 2; sxy += (p.x - mx) * (p.y - my); });
+    const b = sxy / sxx, a = my - b * mx;
+    const s = Math.sqrt(pts.reduce((acc, p) => acc + (p.y - a - b * p.x) ** 2, 0) / (n - 2));
+    const seB = s / Math.sqrt(sxx);
+    T.fit = {
+      a, b, s, n, perWeek: 7 * b,
+      at: x => a + b * x,
+      // Likely range for one day's average at x (prediction interval, about 80%).
+      band: x => Z80 * s * Math.sqrt(1 + 1 / n + (x - mx) ** 2 / sxx),
+      // Only call it growing/declining when the slope is clearly bigger than its own uncertainty.
+      verdict: Math.abs(b) > 2 * seB ? (b > 0 ? 'Growing' : 'Declining') : 'Steady',
+    };
+    T.canProject = n >= 14;
+  }
+
+  // Average daily high: last 7 full days vs the 7 before.
+  const highs = (from, to) => {
+    const h = pts.filter(p => p.x > from && p.x <= to && p.high != null).map(p => p.high);
+    return h.length >= 4 ? h.reduce((s, x) => s + x, 0) / h.length : null;
+  };
+  T.highRecent = highs(T.lastX - 7, T.lastX);
+  T.highPrev = highs(T.lastX - 14, T.lastX - 7);
+
+  // Next 24 hours: the usual count for each weekday + hour, scaled by how the last 7 days compare with the usual.
+  const typical = (w, h) => { const c = dowHour[w][h]; return c.n >= 3 ? c.sp / c.n : v.hours[h].avgP; };
+  let sp = 0, se = 0;
+  rows.forEach(r => {
+    if (!r.ok || r.u < L.u - 7 * DAY_MS) return;
+    const d = new Date(r.t), e = typical(wd(d), d.getUTCHours());
+    if (e != null) { sp += r.p; se += e; }
+  });
+  const ratio = se ? sp / se : 1;
+  let ss = 0, nn = 0;
+  rows.forEach(r => {
+    if (!r.ok || r.u < L.u - 14 * DAY_MS) return;
+    const d = new Date(r.t), e = typical(wd(d), d.getUTCHours());
+    if (e != null) { ss += (r.p - e * ratio) ** 2; nn++; }
+  });
+  const sd = nn > 1 ? Math.sqrt(ss / (nn - 1)) : 0;
+  T.ratio = ratio;
+  const Ld = new Date(L.t), Lh = Ld.getUTCHours();
+  const midnight = Date.parse(latestKey);
+  const today = v.days[0].hourly;
+  T.nowIdx = Lh;
+  T.slots = [];
+  for (let i = 0; i <= Lh + 24; i++) {
+    const t = midnight + i * 3600000, d = new Date(t), w = wd(d), h = d.getUTCHours();
+    const e = typical(w, h), f = e == null ? null : e * ratio;
+    T.slots.push({ t, w, h, f, lo: f == null ? null : Math.max(0, f - Z80 * sd), hi: f == null ? null : f + Z80 * sd,
+                   actual: i <= Lh ? today[i].avgP : null });
+  }
+  const ahead = T.slots.slice(Lh + 1).filter(s => s.f != null);
+  T.nextBusy = ahead.reduce((a, s) => !a || s.f > a.f ? s : a, null);
+  T.nextQuiet = ahead.reduce((a, s) => !a || s.f < a.f ? s : a, null);
+  T.now = { p: L.p, w: wd(Ld), h: Lh, typical: typical(wd(Ld), Lh) };
+  return T;
 }
 
 // ---------- loading ----------
@@ -547,7 +676,7 @@ function render(d) {
   profileChart('hourChart', d.hours.map(h => hourLabel(h.hour)), d.hours);
   profileChart('dowChart', DAYS_SHORT, d.weekdays);
   lastView = d;
-  if (currentView === 'cal') renderCalendar(d);
+  renderCurrent();
 }
 
 function hl(x, showDate) {
@@ -582,16 +711,16 @@ const tableArgs = {};       // table id -> last bucketTable arguments, to re-sor
 function getSort(id) {
   try {
     const s = JSON.parse(localStorage.getItem(SORT_KEY + id));
-    if (s && s.col >= 0 && s.col < SORT_COLS.length && (s.dir === 1 || s.dir === -1)) return s;
+    if (s && s.col >= 0 && s.col < 32 && (s.dir === 1 || s.dir === -1)) return s;   // each table checks its own columns
   } catch (e) { /* default */ }
   return null;
 }
 function setSort(id, s) {
   try { s ? localStorage.setItem(SORT_KEY + id, JSON.stringify(s)) : localStorage.removeItem(SORT_KEY + id); } catch (e) { /* not saved */ }
 }
-function sortItems(items, s) {
+function sortItems(items, s, cols) {
   if (!s) return items;
-  const k = SORT_COLS[s.col].key;
+  const k = (cols || SORT_COLS)[s.col].key;
   return items.map((it, n) => ({ it, n, v: k(it) })).sort((a, b) => {
     const an = a.v == null, bn = b.v == null;
     if (an || bn) return an === bn ? a.n - b.n : (an ? 1 : -1);    // empty values last
@@ -608,7 +737,7 @@ function cycleSort(id, col) {
   else next = null;
   setSort(id, next);
   const a = tableArgs[id];
-  if (a) bucketTable(id, a.head, a.items, a.showDate);
+  if (a) a.redraw ? a.redraw() : bucketTable(id, a.head, a.items, a.showDate);
   const th = document.querySelector(`#${id} th[data-col="${col}"]`);
   if (th) th.focus();
 }
@@ -807,23 +936,215 @@ function setupOwoToggle() {
 }
 
 // ---------- views (tabs) ----------
-// #calendar in the address opens the Calendar tab, so it can be linked to directly.
+// #calendar / #trends in the address open those tabs, so they can be linked to directly.
+const VIEW_HASH = { dash: '', cal: 'calendar', trends: 'trends' };
+const viewFromHash = () => Object.keys(VIEW_HASH).find(k => VIEW_HASH[k] && '#' + VIEW_HASH[k] === location.hash) || 'dash';
 let currentView = 'dash';
-let lastView = null;          // last buildView result, for drawing the calendar on demand
+let lastView = null;          // last buildView result, for drawing the calendar/trends on demand
 function showView(v) {
-  currentView = v === 'cal' ? 'cal' : 'dash';
-  document.getElementById('view-dash').hidden = currentView !== 'dash';
-  document.getElementById('view-cal').hidden = currentView !== 'cal';
+  currentView = VIEW_HASH[v] !== undefined ? v : 'dash';
+  Object.keys(VIEW_HASH).forEach(k => { document.getElementById('view-' + k).hidden = currentView !== k; });
   document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.view === currentView)));
   try {
     const u = new URL(location.href);
-    u.hash = currentView === 'cal' ? 'calendar' : '';
+    u.hash = VIEW_HASH[currentView];
     history.replaceState(null, '', u.hash ? u : u.href.replace(/#$/, ''));
   } catch (e) { /* address not updated */ }
-  if (currentView === 'cal' && lastView && !lastView.empty) renderCalendar(lastView);
+  renderCurrent();
+}
+// Charts in a hidden tab would draw at zero size, so the calendar and trends are drawn when shown.
+function renderCurrent() {
+  if (!lastView || lastView.empty) return;
+  if (currentView === 'cal') renderCalendar(lastView);
+  if (currentView === 'trends') renderTrends(lastView);
 }
 document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
-window.addEventListener('hashchange', () => showView(location.hash === '#calendar' ? 'cal' : 'dash'));
+window.addEventListener('hashchange', () => showView(viewFromHash()));
+
+// ---------- trends tab ----------
+function alpha(hex, a) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex);
+  if (!m) return hex;
+  const n = parseInt(m[1], 16);
+  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
+}
+// "▲ 3.1 (+4.7%)" coloured up/down; tiny changes count as flat.
+function change(now, before, dp, unit, pctToo) {
+  if (now == null || before == null) return '<span class="flat">not enough data yet</span>';
+  const dlt = now - before;
+  const flat = Math.abs(dlt) < 0.5 * Math.pow(10, -(dp || 0));
+  const cls = flat ? 'flat' : dlt > 0 ? 'up' : 'down';
+  const arrow = flat ? '▬' : dlt > 0 ? '▲' : '▼';
+  const pct = pctToo && before ? ' (' + (dlt >= 0 ? '+' : '−') + Math.abs(dlt / before * 100).toFixed(1) + '%)' : '';
+  return `<span class="${cls}">${arrow} ${Math.abs(dlt).toFixed(dp || 0)}${unit || ''}${pct}</span>`;
+}
+const vs7 = (now, before, dp, unit, pct) => now == null || before == null
+  ? '<span class="flat">not enough data to compare yet</span>' : change(now, before, dp, unit, pct) + ' vs the 7 days before';
+const dayName = key => DAYS_SHORT[wd(asDate(key + 'T00:00'))] + ' ' + dm(key + 'T00:00');
+
+function renderTrends(d) {
+  const T = d.trends, ov7 = d.overview[1].o, ovPrev = d.overview[3].o;
+  const tile = (k, v, s) => `<div class="tile"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="s">${s}</div></div>`;
+  const tiles = [
+    tile('Last 7 days average', ov7 ? num(ov7.avgP, 1) : '–', vs7(ov7 && ov7.avgP, ovPrev && ovPrev.avgP, 1, '', true)),
+    tile('Average daily high, last 7 days', T.highRecent == null ? '–' : num(T.highRecent), vs7(T.highRecent, T.highPrev, 1)),
+    tile('Direction', T.fit ? T.fit.verdict : '–', T.fit
+      ? esc((T.fit.perWeek >= 0 ? '+' : '−') + Math.abs(T.fit.perWeek).toFixed(1) + ' players a week on the trend line' + (T.fit.verdict === 'Steady' ? ', within normal ups and downs' : ''))
+      : 'needs 7 full days'),
+  ];
+  if (T.canProject) {
+    const x = T.lastX + 14, c = T.fit.at(x), bd = T.fit.band(x);
+    tiles.push(tile('Projected daily average', num(c), esc('around ' + dayName(T.dateAt(x)) + ', likely ' + num(Math.max(0, c - bd)) + '–' + num(c + bd))));
+  }
+  if (OWO && ov7 && ov7.share != null) {
+    tiles.push(tile('OwO share, last 7 days', (ov7.share * 100).toFixed(1) + '%',
+      vs7(ov7.share * 100, ovPrev && ovPrev.share != null ? ovPrev.share * 100 : null, 1, ' pts')));
+  }
+  document.getElementById('trTiles').innerHTML = tiles.join('');
+
+  document.getElementById('trDailyNote').textContent = T.fullDays + ' full days' + (T.firstDate ? ' since ' + dm(T.firstDate + 'T00:00') : '');
+  document.getElementById('trDailyHow').textContent =
+    'Each bar is one full day’s average; today and part-days (like the day tracking began) are left out. ' +
+    'The 7-day line is the average of the last 7 days. The trend is a straight line through all full days' +
+    (T.canProject ? '; the projection carries it on for 14 days, and the shaded band is where a day’s average would likely land (about 8 days in 10) if things carry on as they have.'
+                  : '. A projection appears once there are 14 full days.') +
+    ' With ' + T.fullDays + ' days of data, treat it as a rough guide.';
+  trDailyChart(T);
+
+  const n = T.now, typ = n.typical;
+  const pct = typ ? (n.p / typ - 1) * 100 : null;
+  const vs = pct == null ? '' : Math.abs(pct) < 3 ? ', about the same as' : ', about ' + Math.abs(pct).toFixed(0) + '% ' + (pct > 0 ? 'above' : 'below');
+  document.getElementById('trNow').innerHTML =
+    `<b>Right now: ${n.p} players</b>${esc(vs)}${typ ? ` a typical ${DAYS[n.w]} at ${hourLabel(n.h)} (${num(typ)})` : ''}.` +
+    (T.nextBusy ? `<br>Likely busiest in the next 24 hours: <b>${DAYS_SHORT[T.nextBusy.w]} ${hourLabel(T.nextBusy.h)}</b> (~${num(T.nextBusy.f)}),` +
+                  ` quietest <b>${DAYS_SHORT[T.nextQuiet.w]} ${hourLabel(T.nextQuiet.h)}</b> (~${num(T.nextQuiet.f)}).` : '');
+  const rp = (T.ratio - 1) * 100;
+  document.getElementById('trFcNote').textContent = 'last 7 days: ' + (Math.abs(rp) < 1 ? 'usual level' : Math.abs(rp).toFixed(0) + '% ' + (rp > 0 ? 'above' : 'below') + ' usual');
+  document.getElementById('trFcHow').textContent =
+    'Forecast: the usual number of players for that weekday and hour, scaled by how busy the last 7 days have been compared with the whole history. ' +
+    'The shaded band is where about 8 in 10 readings land. Bars are today’s actual hourly averages so far.';
+  trForecastChart(T);
+  weekTable(d.weeks, d.latest.trackingSince);
+}
+
+function trDailyChart(T) {
+  redraws.trDailyChart = () => trDailyChart(T);
+  const end = T.lastX + (T.canProject ? 14 : 0);
+  const xs = Array.from({ length: end + 1 }, (_, x) => x);
+  const byX = {};
+  T.pts.forEach(p => { byX[p.x] = p; });
+  const f = T.fit;
+  const future = x => T.canProject && x >= T.lastX;
+  const opts = baseOptions();
+  opts.scales = { y: { beginAtZero: true, title: { display: true, text: 'Players' } } };
+  opts.plugins.legend.labels.filter = item => item.text !== '_lo';
+  opts.plugins.tooltip.filter = item => item.dataset.label !== '_lo' && item.parsed.y != null;
+  opts.plugins.tooltip.callbacks.title = items => dayName(T.dateAt(xs[items[0].dataIndex]));
+  opts.plugins.tooltip.callbacks.label = c => c.dataset.label === 'Likely range'
+    ? 'Likely range: ' + num(c.chart.data.datasets[c.datasetIndex - 1].data[c.dataIndex]) + '–' + num(c.parsed.y)
+    : c.dataset.label + ': ' + +c.parsed.y.toFixed(1);
+  const pc = css('--p');
+  draw('trDailyChart', {
+    data: { labels: xs.map(x => dm(T.dateAt(x) + 'T00:00')), datasets: [
+      { type: 'bar', label: 'Daily average', data: xs.map(x => byX[x] ? byX[x].y : null), backgroundColor: alpha(pc, 0.6), order: 4 },
+      { type: 'line', label: '7-day average', data: xs.map(x => byX[x] ? byX[x].roll : null), borderColor: css('--p-high'), borderWidth: 2, pointRadius: 0, spanGaps: true, order: 1 },
+      { type: 'line', label: 'Trend', data: f ? xs.map(x => f.at(x)) : [], borderColor: css('--text'), borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0, order: 2 },
+      { type: 'line', label: '_lo', data: xs.map(x => future(x) ? Math.max(0, f.at(x) - f.band(x)) : null), borderWidth: 0, pointRadius: 0, order: 3 },
+      { type: 'line', label: 'Likely range', data: xs.map(x => future(x) ? f.at(x) + f.band(x) : null), borderWidth: 0, pointRadius: 0,
+        backgroundColor: alpha(pc, 0.18), fill: '-1', order: 3 },
+    ].filter(ds => T.canProject || (ds.label !== '_lo' && ds.label !== 'Likely range')) },
+    options: opts,
+  });
+}
+
+function trForecastChart(T) {
+  redraws.trFcChart = () => trForecastChart(T);
+  const S = T.slots;
+  const opts = baseOptions();
+  opts.scales = { y: { beginAtZero: true, title: { display: true, text: 'Players' } },
+                  x: { ticks: { autoSkip: true, maxRotation: 0 } } };
+  opts.plugins.legend.labels.filter = item => item.text !== '_lo';
+  opts.plugins.tooltip.filter = item => item.dataset.label !== '_lo' && item.parsed.y != null;
+  opts.plugins.tooltip.callbacks.title = items => { const s = S[items[0].dataIndex]; return DAYS_SHORT[s.w] + ' ' + hourLabel(s.h); };
+  opts.plugins.tooltip.callbacks.label = c => c.dataset.label === 'Likely range'
+    ? 'Likely range: ' + num(S[c.dataIndex].lo) + '–' + num(S[c.dataIndex].hi)
+    : c.dataset.label + ': ' + +c.parsed.y.toFixed(1);
+  // Vertical "now" line at the current hour.
+  const nowLine = {
+    id: 'nowLine',
+    afterDatasetsDraw(chart) {
+      const { ctx, chartArea: a, scales: { x } } = chart;
+      const px = Math.round(x.getPixelForValue(T.nowIdx)) + 0.5;
+      ctx.save();
+      ctx.strokeStyle = css('--text'); ctx.fillStyle = css('--text'); ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(px, a.top); ctx.lineTo(px, a.bottom); ctx.stroke();
+      ctx.font = '11px ' + Chart.defaults.font.family; ctx.textBaseline = 'top';
+      ctx.fillText('now', px + 4, a.top + 2);
+      ctx.restore();
+    },
+  };
+  const pc = css('--p');
+  draw('trFcChart', {
+    plugins: [nowLine],
+    data: { labels: S.map(s => s.h === 0 ? DAYS_SHORT[s.w] : hourLabel(s.h)), datasets: [
+      { type: 'bar', label: 'Today so far', data: S.map(s => s.actual), backgroundColor: alpha(pc, 0.75), order: 3 },
+      { type: 'line', label: 'Forecast', data: S.map(s => s.f), borderColor: css('--p-high'), borderDash: [5, 4], borderWidth: 2, pointRadius: 0, order: 1 },
+      { type: 'line', label: '_lo', data: S.map(s => s.lo), borderWidth: 0, pointRadius: 0, order: 2 },
+      { type: 'line', label: 'Likely range', data: S.map(s => s.hi), borderWidth: 0, pointRadius: 0, backgroundColor: alpha(pc, 0.18), fill: '-1', order: 2 },
+    ] },
+    options: opts,
+  });
+}
+
+// Week-by-week table; sortable like the others.
+const WEEK_COLS = [
+  { label: 'Week',      key: i => i.week },
+  { label: 'Avg',       key: i => i.avgP },
+  { label: 'Lowest',    key: i => i.lowP && i.lowP.v },
+  { label: 'Highest',   key: i => i.highP && i.highP.v },
+  { label: 'True peak', key: i => i.truePeak && i.truePeak.v, title: 'From the server’s own max_online count' },
+  { label: 'Change',    key: i => i.change, title: 'Average compared with the week before' },
+  { label: 'Restarts',  key: i => i.restarts },
+  { label: 'OwO avg',   key: i => i.avgG },
+];
+function weekTable(weeks, since) {
+  const items = weeks.map((w, n) => {
+    const prev = weeks[n + 1];
+    const mon = asDate(w.week + 'T00:00'), sun = new Date(mon.getTime() + 6 * DAY_MS);
+    const label = mon.getUTCMonth() === sun.getUTCMonth()
+      ? mon.getUTCDate() + '–' + sun.getUTCDate() + ' ' + MONTHS[sun.getUTCMonth()]
+      : dm(w.week + 'T00:00') + '–' + sun.getUTCDate() + ' ' + MONTHS[sun.getUTCMonth()];
+    // Tracking began after this week's Monday midnight: only part of it was recorded.
+    const partStart = n === weeks.length - 1 && asDate(since) - mon > 3600000;
+    const sub = n === 0 ? 'so far · ' + w.dayCount + ' day' + (w.dayCount > 1 ? 's' : '')
+      : partStart ? 'tracking began ' + DAYS_SHORT[wd(asDate(since))] + ' ' + t12(since)
+      : w.dayCount < 7 ? w.dayCount + ' days tracked' : '';
+    return Object.assign({}, w, { label, sub, prevAvg: prev ? prev.avgP : null,
+      change: prev && w.avgP != null && prev.avgP != null ? w.avgP - prev.avgP : null });
+  });
+  tableArgs.weeks = { redraw: () => weekTable(weeks, since) };
+  const cols = OWO ? WEEK_COLS : WEEK_COLS.slice(0, 7);
+  let s = getSort('weeks');
+  if (s && s.col >= cols.length) s = null;
+  const max = Math.max(1, ...items.map(i => (i.highP ? i.highP.v : 0)));
+  const ths = cols.map((c, n) => {
+    const on = s && s.col === n;
+    const state = on ? (s.dir === 1 ? 'ascending' : 'descending') : 'none';
+    const nextName = !on ? 'ascending' : s.dir === 1 ? 'descending' : 'default order';
+    const tip = (c.title ? c.title + '. ' : '') + 'Click to sort ' + nextName;
+    return `<th class="sort${n === 0 ? ' l' : ''}${n === 7 ? ' gs' : ''}${on ? ' on' : ''}" data-col="${n}" tabindex="0" aria-sort="${state}" title="${esc(tip)}">` +
+      `${esc(c.label)}<span class="arrow">${on ? (s.dir === 1 ? '▲' : '▼') : ''}</span></th>`;
+  }).join('');
+  let h = `<thead><tr>${ths}</tr></thead><tbody>`;
+  for (const i of sortItems(items, s, cols)) {
+    const w = i.avgP == null ? 0 : (i.avgP / max * 100).toFixed(1);
+    h += `<tr><td class="l">${esc(i.label)}${i.sub ? `<span class="when">${esc(i.sub)}</span>` : ''}</td>
+      <td class="bar" style="--w:${w}%"><b>${num(i.avgP, 1)}</b></td>${hl(i.lowP, true)}${hl(i.highP, true)}${tp(i.truePeak, true)}
+      <td>${i.change == null ? '–' : change(i.avgP, i.prevAvg, 1, '', true)}</td><td>${i.restarts}</td>
+      ${OWO ? `<td class="gs">${num(i.avgG, 1)}</td>` : ''}</tr>`;
+  }
+  document.getElementById('weeks').innerHTML = h + '</tbody>';
+}
 
 // ---------- calendar ----------
 let calMonth = null;          // 'YYYY-MM' being shown
@@ -930,7 +1251,7 @@ function dayChart(x) {
 
 setupThemePicker();
 setupOwoToggle();
-if (location.hash === '#calendar') showView('cal');
+if (viewFromHash() !== 'dash') showView(viewFromHash());
 load();
 setInterval(load, 5 * 60 * 1000);
 </script>
